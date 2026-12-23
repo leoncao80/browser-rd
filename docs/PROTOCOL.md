@@ -1,4 +1,4 @@
-# browser-rd Protocol (v0.1)
+# browser-rd Protocol (v0.2)
 
 All client/agent communication uses HTTP for pages and APIs and a single WebSocket (`/ws`) for streamed frames, input, clipboard, and control messages. Binary WebSocket messages carry screen frames and audio; text messages are UTF-8 JSON.
 
@@ -8,7 +8,7 @@ All client/agent communication uses HTTP for pages and APIs and a single WebSock
 |---|---|---|---|
 | GET | `/` or `/index.html` | token/cookie/Bearer | Controller page. A `?token=<token>` on this request sets the session cookie. |
 | GET | `/devices` or `/devices.html` | same | Device list page (reads `config/devices.json`) |
-| GET | `/api/ping` | none | Minimal liveness: `{"ok": true, "ver": "0.1.0"}` |
+| GET | `/api/ping` | none | Minimal liveness: `{"ok": true, "ver": "0.2.0"}` |
 | GET | `/api/info` | required | Host details: name, id, resolution, lan, port, token, confirm, version |
 | GET | `/api/devices` | required | Enriched device list with per-endpoint online probe |
 | GET | `/api/files` | required | List allowed file roots and a directory (`root`, `path`); 403 unless `--files` is enabled |

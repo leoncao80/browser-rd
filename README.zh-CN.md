@@ -57,7 +57,7 @@ python3 agent.py --files --files-dir ~/Downloads --files-dir ~/Documents --files
 
 双向自动剪贴板联动使用 `navigator.clipboard`，浏览器只在 HTTPS 或 localhost 安全上下文中提供。纯 `http://<ip>:8797` 下可用工具栏「剪贴板」/按键面板「粘贴到远端」弹出粘贴框（粘贴即同步到被控机）；配置 HTTPS（Tailscale Serve 或自己的反代）后即可全自动联动。
 
-## 限制（v0.1）
+## 限制（v0.2）
 
 - Linux 仅支持 X11（Xorg），暂不支持 Wayland
 - Windows 以 Win10 实测为准；UAC 提权窗口/锁屏可能无法抓取

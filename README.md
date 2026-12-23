@@ -82,7 +82,7 @@ Automatic two-way clipboard sync uses `navigator.clipboard`, which browsers only
 - Multi-display: enumerates monitors on Linux X11 (RandR) and Windows, toolbar display selector, per-monitor capture and input/cursor coordinate mapping
 - Optional audio, TOTP-free 6-digit confirmation code shown as desktop notification
 
-## Limitations (v0.1)
+## Limitations (v0.2)
 
 - **Linux only supports X11** (Xorg). Wayland is not supported yet.
 - Windows 10 is the tested Windows target; UAC-elevated windows may capture as black, and post-login/lock screen requires a dedicated interaction evaluation.

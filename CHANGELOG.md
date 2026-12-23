@@ -2,7 +2,7 @@
 
 All notable changes to browser-rd are documented here. The project follows semantic versioning from `0.1.0`.
 
-## Unreleased
+## 0.2.0 — 2026-12-24
 
 ### Added
 
