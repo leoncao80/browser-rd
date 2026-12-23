@@ -43,7 +43,7 @@ if not (HERE / "static").exists():
     if (_pkg_share / "static").exists():
         HERE = _pkg_share
 STATIC = HERE / "static"
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 IS_WIN = sys.platform == "win32"
 
 try:
@@ -113,6 +113,73 @@ def make_ssl_context(cert_file: str, key_file: str):
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     ctx.load_cert_chain(certfile=cert_file, keyfile=key_file)
     return ctx
+
+
+def ensure_selfsigned_cert(tls_dir: Path, cn: Optional[str] = None,
+                           extra_names: Optional[List[str]] = None) -> Tuple[str, str]:
+    """生成或复用自签 TLS 证书（openssl），返回 (cert_path, key_path)。
+
+    证书/私钥已存在时直接复用；SAN 自动包含 localhost、主机名、127.0.0.1、::1
+    以及传入的局域网 IPv4/IPv6 地址。私钥权限 0600，目录 0700。
+    """
+    d = Path(tls_dir).expanduser()
+    cert = d / "cert.pem"
+    key = d / "key.pem"
+    if cert.exists() and key.exists() and cert.stat().st_size > 0 and key.stat().st_size > 0:
+        return str(cert), str(key)
+    openssl = shutil.which("openssl")
+    if not openssl:
+        raise RuntimeError("自签 TLS 需要 openssl（apt install openssl），或改用 --tls-cert/--tls-key")
+    host = (cn or socket.gethostname() or "browser-rd").strip()
+    names = ["DNS:localhost", f"DNS:{host}", "IP:127.0.0.1", "IP:::1"]
+    seen = set(names)
+    for n in list(extra_names or []) + [host]:
+        s = str(n).strip()
+        if not s:
+            continue
+        if re.match(r"^\d+\.\d+\.\d+\.\d+$", s):
+            item = f"IP:{s}"
+        elif ":" in s and re.match(r"^[0-9a-fA-F:]+$", s):
+            item = f"IP:{s}"
+        else:
+            item = f"DNS:{s}"
+        if item not in seen:
+            seen.add(item)
+            names.append(item)
+    d.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(d, 0o700)
+    except Exception:
+        pass
+    tmp_cert = d / f".cert.tmp{os.getpid()}.pem"
+    tmp_key = d / f".key.tmp{os.getpid()}.pem"
+    cmd = [openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+           "-days", "825", "-keyout", str(tmp_key), "-out", str(tmp_cert),
+           "-subj", f"/CN={host}",
+           "-addext", "subjectAltName=" + ",".join(names),
+           "-addext", "keyUsage=digitalSignature,keyEncipherment",
+           "-addext", "extendedKeyUsage=serverAuth"]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        if r.returncode != 0:
+            raise RuntimeError("openssl 生成自签证书失败：" + (r.stderr or "").strip()[:300])
+        try:
+            os.chmod(tmp_key, 0o600)
+        except Exception:
+            pass
+        try:
+            os.chmod(tmp_cert, 0o644)
+        except Exception:
+            pass
+        os.replace(tmp_key, key)
+        os.replace(tmp_cert, cert)
+    finally:
+        for tmp in (tmp_cert, tmp_key):
+            try:
+                tmp.unlink(missing_ok=True)
+            except Exception:
+                pass
+    return str(cert), str(key)
 
 
 def log(*a):
@@ -4119,6 +4186,13 @@ class Agent:
         ssl_ctx = None
         cert = str(getattr(self.args, "tls_cert", "") or "").strip()
         key = str(getattr(self.args, "tls_key", "") or "").strip()
+        if not cert and not key and bool(getattr(self.args, "tls_selfsigned", False)):
+            cert, key = ensure_selfsigned_cert(
+                Path.home() / ".config" / "rd-agent" / "tls",
+                socket.gethostname(),
+                self.lan_ips() + self.lan_ipv6(),
+            )
+            log("已生成/复用自签 TLS 证书：", cert)
         if cert or key:
             if not (cert and key):
                 raise RuntimeError("--tls-cert 与 --tls-key 需同时指定")
@@ -4203,6 +4277,8 @@ def parse_args(argv=None):
                    help="原生 TLS 证书文件（PEM，需与 --tls-key 同时指定；也可用 RD_TLS_CERT）")
     p.add_argument("--tls-key", default=None, metavar="KEY",
                    help="原生 TLS 私钥文件（PEM；也可用 RD_TLS_KEY）")
+    p.add_argument("--tls-selfsigned", action=argparse.BooleanOptionalAction, default=None,
+                   help="自动生成/复用自签 TLS 证书（~/.config/rd-agent/tls/，需 openssl；未显式指定 --tls-cert/--tls-key 时生效）")
     p.add_argument("--device-token", action="append", dest="device_tokens", default=None, metavar="LABEL=TOKEN",
                    help="每设备独立 token（可重复；也可用 RD_DEVICE_TOKENS=label=tok,label2=tok2 或 config.json device_tokens）")
     p.add_argument("--audit", action=argparse.BooleanOptionalAction, default=None,
@@ -4369,6 +4445,7 @@ def resolve_config(args) -> argparse.Namespace:
     args.ipv6 = pick("ipv6", "RD_IPV6", "ipv6", False, "bool")
     args.tls_cert = pick("tls_cert", "RD_TLS_CERT", "tls_cert", "")
     args.tls_key = pick("tls_key", "RD_TLS_KEY", "tls_key", "")
+    args.tls_selfsigned = pick("tls_selfsigned", "RD_TLS_SELF_SIGNED", "tls_selfsigned", False, "bool")
     args.device_tokens = pick("device_tokens", "RD_DEVICE_TOKENS", "device_tokens", {}, "tokens")
     args.audit = pick("audit", "RD_AUDIT", "audit", False, "bool")
     args.audit_log = pick("audit_log", "RD_AUDIT_LOG", "audit_log",
@@ -4394,7 +4471,8 @@ def main():
             print("未找到 token：请先启动一次 agent 或用 --token/--token-file 指定", file=sys.stderr)
             raise SystemExit(1)
         uq = quote(tok, safe="")
-        scheme = "https" if (args.tls_cert and args.tls_key) else "http"
+        scheme = "https" if ((args.tls_cert and args.tls_key) or
+                             getattr(args, "tls_selfsigned", False)) else "http"
         print(f"{scheme}://127.0.0.1:{args.port}/?token={uq}")
         print(f"{scheme}://127.0.0.1:{args.port}/devices?token={uq}")
         return

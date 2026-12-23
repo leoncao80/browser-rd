@@ -79,9 +79,12 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
         )
         self.args = args
         self._orig_inp = agent_mod.X11Input
+        self._orig_win_inp = getattr(agent_mod, "WinInput", None)
         self._orig_geo = agent_mod.x11_geometry
         self._orig_mons = agent_mod.enumerate_monitors
         agent_mod.X11Input = DummyInput
+        if hasattr(agent_mod, "WinInput"):
+            agent_mod.WinInput = DummyInput
         agent_mod.x11_geometry = lambda _d: (640, 480)
         agent_mod.enumerate_monitors = lambda _d: [
             {"i": 0, "name": "s", "x": 0, "y": 0, "w": 640, "h": 480, "primary": True}]
@@ -102,6 +105,8 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
         except BaseException:
             pass
         agent_mod.X11Input = self._orig_inp
+        if self._orig_win_inp is not None:
+            agent_mod.WinInput = self._orig_win_inp
         agent_mod.x11_geometry = self._orig_geo
         agent_mod.enumerate_monitors = self._orig_mons
         self.tmp.cleanup()
@@ -180,7 +185,8 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
         st, _, body = await self._http("GET", "/api/info",
                                        {"Authorization": f"Bearer {self.TABLET}"})
         self.assertEqual(st, 200)
-        self.assertEqual(json.loads(body)["backend"], "x11")
+        expected_backend = "win" if agent_mod.IS_WIN else "x11"
+        self.assertEqual(json.loads(body)["backend"], expected_backend)
         # 主 token 仍可用
         st, _, _ = await self._http("GET", "/api/info",
                                     {"Authorization": f"Bearer {self.TOKEN}"})
@@ -206,7 +212,7 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
         reader, writer, hello = await self._ws_connect(self.PHONE)
         self.assertEqual(hello["t"], "hello")
         self.assertEqual(hello["client"], "phone")
-        self.assertEqual(hello["input"], "x11")
+        self.assertEqual(hello["input"], "win" if agent_mod.IS_WIN else "x11")
         writer.close()
         try:
             await writer.wait_closed()
@@ -297,9 +303,12 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
             "device_tokens": {}, "audit": False, "audit_log": "",
         })
         orig_inp = agent_mod.X11Input
+        orig_win_inp = getattr(agent_mod, "WinInput", None)
         orig_geo = agent_mod.x11_geometry
         orig_mons = agent_mod.enumerate_monitors
         agent_mod.X11Input = DummyInput
+        if hasattr(agent_mod, "WinInput"):
+            agent_mod.WinInput = DummyInput
         agent_mod.x11_geometry = lambda _d: (640, 480)
         agent_mod.enumerate_monitors = lambda _d: [
             {"i": 0, "name": "s", "x": 0, "y": 0, "w": 640, "h": 480, "primary": True}]
@@ -308,6 +317,8 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(ag.bind, "::")
         finally:
             agent_mod.X11Input = orig_inp
+            if orig_win_inp is not None:
+                agent_mod.WinInput = orig_win_inp
             agent_mod.x11_geometry = orig_geo
             agent_mod.enumerate_monitors = orig_mons
 
@@ -316,6 +327,7 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
         cfg.write_text(json.dumps({
             "backend": "wayland", "ipv6": True,
             "tls_cert": "/cfg/cert.pem", "tls_key": "/cfg/key.pem",
+            "tls_selfsigned": True,
             "device_tokens": {"cfg-dev": "tok-cfg-1"},
             "audit": True, "audit_log": "/cfg/audit.log",
         }), encoding="utf-8")
@@ -325,6 +337,7 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(a.ipv6)
         self.assertEqual(a.tls_cert, "/cfg/cert.pem")
         self.assertEqual(a.tls_key, "/cfg/key.pem")
+        self.assertTrue(a.tls_selfsigned)
         self.assertEqual(a.device_tokens, {"cfg-dev": "tok-cfg-1"})
         self.assertTrue(a.audit)
         self.assertEqual(a.audit_log, "/cfg/audit.log")
@@ -374,6 +387,18 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
         ctx = agent_mod.make_ssl_context(str(cert), str(key))
         self.assertIsInstance(ctx, ssl.SSLContext)
         self.assertEqual(ctx.minimum_version, ssl.TLSVersion.TLSv1_2)
+
+        # --tls-selfsigned helper: generate, reuse, permissions
+        tls_dir = self.tmp_path / "auto-tls"
+        c2, k2 = agent_mod.ensure_selfsigned_cert(tls_dir, "testhost", ["192.168.1.20"])
+        self.assertTrue(Path(c2).exists() and Path(k2).exists())
+        self.assertIsInstance(agent_mod.make_ssl_context(c2, k2), ssl.SSLContext)
+        first = Path(c2).read_bytes()
+        c3, k3 = agent_mod.ensure_selfsigned_cert(tls_dir, "testhost", ["192.168.1.20"])
+        self.assertEqual((c2, k2), (c3, k3))
+        self.assertEqual(Path(c3).read_bytes(), first)  # reused, not regenerated
+        if os.name == "posix":
+            self.assertEqual(Path(k2).stat().st_mode & 0o777, 0o600)
 
 
 if __name__ == "__main__":

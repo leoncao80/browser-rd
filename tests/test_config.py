@@ -223,15 +223,20 @@ class ClipboardPrivacyTests(unittest.TestCase):
         ns.update(clip_flags)
         args = argparse.Namespace(**ns)
         orig_inp = agent_mod.X11Input
+        orig_win_inp = getattr(agent_mod, "WinInput", None)
         orig_geo = agent_mod.x11_geometry
         orig_mons = agent_mod.enumerate_monitors
         agent_mod.X11Input = DummyInput
+        if hasattr(agent_mod, "WinInput"):
+            agent_mod.WinInput = DummyInput
         agent_mod.x11_geometry = lambda _d: (640, 480)
         agent_mod.enumerate_monitors = lambda _d: [
             {"i": 0, "name": "s", "x": 0, "y": 0, "w": 640, "h": 480, "primary": True}]
 
         def restore():
             agent_mod.X11Input = orig_inp
+            if orig_win_inp is not None:
+                agent_mod.WinInput = orig_win_inp
             agent_mod.x11_geometry = orig_geo
             agent_mod.enumerate_monitors = orig_mons
         self.addCleanup(restore)

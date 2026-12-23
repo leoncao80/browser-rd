@@ -28,6 +28,8 @@ Environment=RD_LAN=0
 # Environment=RD_IPV6=0
 # Environment=RD_TLS_CERT=%h/.config/rd-agent/tls/cert.pem
 # Environment=RD_TLS_KEY=%h/.config/rd-agent/tls/key.pem
+# 或一键自签证书：
+# Environment=RD_TLS_SELF_SIGNED=1
 # Environment=RD_AUDIT=0
 # Environment=RD_DEVICE_TOKENS=phone=tok1,tablet=tok2
 # WorkingDirectory=/path/to/browser-rd

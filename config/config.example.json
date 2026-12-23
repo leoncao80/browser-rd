@@ -18,6 +18,7 @@
   "ipv6": false,
   "tls_cert": "",
   "tls_key": "",
+  "tls_selfsigned": false,
   "device_tokens": {},
   "audit": false,
   "audit_log": "~/.cache/rd-agent/audit.log",

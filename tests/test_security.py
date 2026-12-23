@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""安全加固回归测试（对应 docs/OPEN_SOURCE_HARDENING.md §3.1–3.3）
+"""安全加固回归测试（对应 docs/PROTOCOL.md 与 SECURITY.md）
 
 运行: python3 tests/test_security.py
 不依赖真实 X11/显示：用 DummyInput 替换输入/光标后端，直接起 HTTP/WS 服务测试。
@@ -241,7 +241,7 @@ class SecurityTests(unittest.IsolatedAsyncioTestCase):
 
     # ---- 版本号统一 ----
     async def test_version_unified(self):
-        self.assertEqual(agent_mod.VERSION, "0.4.0")
+        self.assertEqual(agent_mod.VERSION, "0.5.0")
 
 
 if __name__ == "__main__":

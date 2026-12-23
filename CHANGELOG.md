@@ -2,6 +2,18 @@
 
 All notable changes to browser-rd are documented here. The project follows semantic versioning from `0.1.0`.
 
+## 0.5.0 — 2026-12-24
+
+### Added
+
+- `--tls-selfsigned` (`RD_TLS_SELF_SIGNED`, config `tls_selfsigned`): auto-generates or reuses a self-signed certificate/key pair under `~/.config/rd-agent/tls/` using `openssl`, with SANs for `localhost`, hostname, `127.0.0.1`, `::1`, and detected LAN IPv4/IPv6 addresses; key mode 0600, dir 0700. `--print-url` prints `https://` links and cookies get `Secure`.
+- Cross-platform CI hardening: unit tests now patch `WinInput` where needed, use OS-aware backend assertions (`win` on Windows), and make Wayland backend-detection tests independent of `IS_WIN`.
+- Repository consistency test `tests/test_repo.py`: markdown relative links, version unification across `agent.py`/`pyproject.toml`/`CHANGELOG.md`/`docs/PROTOCOL.md`/`SECURITY.md`, CI/CONTRIBUTING/README test listings, `config/config.example.json` vs `docs/CONFIG.md`, shell script syntax (`bash -n`), deploy template presence, and no unfinished roadmap items.
+
+### Changed
+
+- Docs: roadmap reordered chronologically with v0.5 section, `SECURITY.md` supported version tracks the latest 0.5.x, `tests/test_security.py` docstring reference fixed, Wayland/HTTP limitation wording updated to mention embedded cursor and `--tls-selfsigned`.
+
 ## 0.4.0 — 2026-12-24
 
 ### Added

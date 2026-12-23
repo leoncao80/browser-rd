@@ -8,7 +8,7 @@
 - 手机竖屏/横屏自适应，全屏模式可用
 - 多显示器：Linux X11（RandR）/ Windows 枚举显示器，工具栏切换，按显示器抓屏与输入/光标坐标映射
 - Wayland（自动识别）：portal ScreenCast + PipeWire 抓屏，dotool/ydotool/wtype/wl-clipboard 输入与剪贴板（可回退 XWayland）
-- 访问与运维：每设备独立 token（`--device-token LABEL=TOKEN`）、可选可轮转 JSONL 审计日志（`--audit`、`--audit-max-mb`、`--audit-keep`）、IPv6（`--ipv6`）、原生 TLS（`--tls-cert`/`--tls-key`）、Caddy/Docker/pip 打包、`--version`
+- 访问与运维：每设备独立 token（`--device-token LABEL=TOKEN`）、可选可轮转 JSONL 审计日志（`--audit`、`--audit-max-mb`、`--audit-keep`）、IPv6（`--ipv6`）、原生 TLS（`--tls-cert`/`--tls-key`，一键 `--tls-selfsigned`）、Caddy/Docker/pip 打包、`--version`
 
 English: [README.md](README.md)
 
@@ -59,11 +59,11 @@ python3 agent.py --files --files-dir ~/Downloads --files-dir ~/Documents --files
 
 双向自动剪贴板联动使用 `navigator.clipboard`，浏览器只在 HTTPS 或 localhost 安全上下文中提供。纯 `http://<ip>:8797` 下可用工具栏「剪贴板」/按键面板「粘贴到远端」弹出粘贴框（粘贴即同步到被控机）；配置 HTTPS（Tailscale Serve 或自己的反代）后即可全自动联动。
 
-## 限制（v0.4）
+## 限制（v0.5）
 
-- Wayland 通过 xdg-desktop-portal ScreenCast + PipeWire 支持（需 PyGObject、GStreamer pipewiresrc；输入需 dotool/ydotool；不支持全局光标位置/形状同步；无输入工具时回退 XWayland 仅能控制 X11 应用）
+- Wayland 通过 xdg-desktop-portal ScreenCast + PipeWire 支持（需 PyGObject、GStreamer pipewiresrc；输入需 dotool/ydotool；光标已内嵌在画面中，不支持独立的全局光标位置/形状同步；无输入工具时回退 XWayland 仅能控制 X11 应用）
 - Windows 以 Win10 实测为准；UAC 提权窗口/锁屏可能无法抓取
-- 无内置公网中继/账号云/自动更新；公网暴露必须套 TLS
+- 无内置公网中继/账号云/自动更新；公网暴露必须套 TLS（`--tls-selfsigned`、`--tls-cert`/`--tls-key` 或反向代理）
 
 ## 文档
 
@@ -81,6 +81,7 @@ python3 tests/test_config.py
 python3 tests/test_wayland.py
 python3 tests/test_access.py
 python3 tests/test_ops.py
+python3 tests/test_repo.py
 python3 tests/ws_test.py http://127.0.0.1:8797
 ```
 

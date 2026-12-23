@@ -57,6 +57,7 @@ python3 agent.py --tls-cert ~/.config/rd-agent/tls/cert.pem \
                  --tls-key  ~/.config/rd-agent/tls/key.pem --lan
 ```
 
+- `--tls-selfsigned` (`RD_TLS_SELF_SIGNED=1`, config `tls_selfsigned`) generates or reuses a self-signed pair in `~/.config/rd-agent/tls/` when `--tls-cert`/`--tls-key` are not set, including SANs for localhost, hostname, and detected LAN IPv4/IPv6 addresses.
 - `make_cookie` adds `Secure` automatically when TLS is enabled (also when `X-Forwarded-Proto: https` is present).
 - `--print-url` prints `https://` links when TLS cert/key are configured.
 - The self-signed script is for LAN/Tailscale convenience (browsers warn until the cert is trusted). For a publicly trusted certificate prefer Tailscale Serve (`docs/SELF_HOSTING.md` §3b), `deploy/Caddyfile.example`, or the nginx + frp template.

@@ -136,7 +136,7 @@ python3 agent.py --lan --tls-cert ~/.config/rd-agent/tls/cert.pem \
                             --tls-key ~/.config/rd-agent/tls/key.pem
 ```
 
-Or set `tls_cert`/`tls_key` in `config.json` (`RD_TLS_CERT`/`RD_TLS_KEY`). The agent then serves HTTPS/WSS directly and session cookies get `Secure`. The generated certificate is self-signed (browsers warn until trusted); for public access use Tailscale Serve, `deploy/Caddyfile.example`, or the nginx + frp template.
+Or set `tls_cert`/`tls_key` in `config.json` (`RD_TLS_CERT`/`RD_TLS_KEY`). For a zero-config self-signed certificate (SANs for localhost, hostname, and detected LAN IPv4/IPv6), use `--tls-selfsigned` (`RD_TLS_SELF_SIGNED=1`, config `tls_selfsigned`), which generates/reuses `~/.config/rd-agent/tls/{cert,key}.pem` with `openssl`. The agent then serves HTTPS/WSS directly and session cookies get `Secure`. The generated certificate is self-signed (browsers warn until trusted); for public access use Tailscale Serve, `deploy/Caddyfile.example`, or the nginx + frp template.
 
 ### IPv6
 
@@ -174,6 +174,7 @@ On Wayland sessions the agent auto-detects the portal backend (`--backend waylan
 | `RD_BACKEND` | `auto` | `auto`/`x11`/`wayland`/`win` capture+input backend |
 | `RD_IPV6` | `0` | `1` binds `::` (`--ipv6`) |
 | `RD_TLS_CERT` / `RD_TLS_KEY` | empty | Native TLS certificate/key paths |
+| `RD_TLS_SELF_SIGNED` | `0` | `1` auto-generates/reuses a self-signed cert+key (`--tls-selfsigned`) |
 | `RD_DEVICE_TOKENS` | empty | Per-device tokens `label=tok,label2=tok2` |
 | `RD_AUDIT` / `RD_AUDIT_LOG` | `0` / `~/.cache/rd-agent/audit.log` | Opt-in JSONL audit log |
 | `RD_AUDIT_MAX_MB` / `RD_AUDIT_KEEP` | `10` / `5` | Audit log rotation threshold (MiB) and backup count (`0` disables rotation) |
