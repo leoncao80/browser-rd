@@ -1,0 +1,200 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>browser-rd · 设备列表</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: #0b0d12; color: #e6e9ef;
+    font: 14px/1.55 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+  .wrap { max-width: 860px; margin: 0 auto; padding: 16px 14px calc(24px + env(safe-area-inset-bottom)); }
+  h1 { font-size: 19px; margin: 6px 0 2px; display: flex; align-items: center; gap: 8px; }
+  h1 .dot { width: 9px; height: 9px; border-radius: 50%; background: #22c55e; box-shadow: 0 0 7px #22c55e; }
+  .sub { color: #8b95a7; font-size: 12px; margin-bottom: 16px; }
+  .card { background: #141821; border: 1px solid #232938; border-radius: 14px; padding: 14px; margin-bottom: 12px; }
+  .card.off { opacity: .62; }
+  .head { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; }
+  .head .nm { font-size: 16px; font-weight: 600; }
+  .badge { font-size: 11px; padding: 2px 8px; border-radius: 99px; border: 1px solid #2c3548; color: #8b95a7; }
+  .badge.on { color: #4ade80; border-color: #1f5136; background: #0f2419; }
+  .badge.off { color: #94a3b8; }
+  .note { color: #8b95a7; font-size: 12px; margin-bottom: 10px; }
+  .eps { display: grid; gap: 8px; }
+  .ep { display: flex; align-items: center; gap: 8px; background: #0f131c; border: 1px solid #232938;
+        border-radius: 10px; padding: 8px 9px; text-decoration: none; color: inherit; }
+  .ep:active { background: #1a2130; }
+  .ep .tag { flex: 0 0 72px; font-size: 12px; font-weight: 600; text-align: center; padding: 4px 0;
+             border-radius: 7px; background: #1c2433; color: #a9b6cc; }
+  .ep .tag.lan { background: #123247; color: #7dd3fc; }
+  .ep .tag.ts { background: #251d3f; color: #c4b5fd; }
+  .ep .tag.pub { background: #10331f; color: #86efac; }
+  .ep .url { flex: 1 1 auto; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px;
+             overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #cbd5e1; }
+  .ep .st { flex: 0 0 auto; font-size: 11px; color: #64748b; }
+  .ep .st.on { color: #4ade80; }
+  .ep.dis { opacity: .45; }
+  .selfbox { margin-top: 18px; }
+  .selfbox h2 { font-size: 13px; color: #8b95a7; font-weight: 500; margin: 0 0 8px; }
+  .selfbox .ep { cursor: default; }
+  .selfbox .ep .url { user-select: all; -webkit-user-select: all; }
+  .copybtn { background: #2563eb; border: 0; color: #fff; border-radius: 7px; padding: 5px 10px; font-size: 12px; }
+  .refresh { float: right; background: #1f2634; color: #dbe2ee; border: 1px solid #2c3548;
+             border-radius: 8px; padding: 5px 10px; font-size: 12px; cursor: pointer; }
+  #msg { color: #f87171; font-size: 12px; }
+  .sw { display: flex; align-items: center; gap: 8px; color: #8b95a7; font-size: 12px; margin-bottom: 14px; }
+  .sw input { accent-color: #2563eb; width: 16px; height: 16px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <button class="refresh" id="btnRefresh">刷新</button>
+  <h1><span class="dot"></span>browser-rd</h1>
+  <div class="sub">选一台被控机，再选走哪条路：<b>局域网</b>（同网段最快）/ <b>Tailscale</b>（异地直连）/ <b>公网</b>（手机免装，走 VPS）</div>
+  <div id="list"><div class="card">加载中…</div></div>
+  <div id="msg"></div>
+  <div class="selfbox">
+    <h2>本页入口（这一台被控机的地址）</h2>
+    <div id="self"></div>
+  </div>
+</div>
+<script>
+const $ = s => document.querySelector(s);
+const qs = new URLSearchParams(location.search);
+let token = qs.get('token') || '';
+let devices = [], lastData = null;
+
+const LABEL = { lan: '局域网', tailscale: 'Tailscale', public: '公网' };
+
+function mkEp(ep, dev, allowOpen) {
+  const div = document.createElement('div');
+  div.className = 'ep' + (ep.online ? '' : ' dis');
+  const tag = document.createElement('span');
+  tag.className = 'tag ' + ({ lan: 'lan', tailscale: 'ts', public: 'pub' }[ep.kind] || '');
+  tag.textContent = LABEL[ep.kind] || ep.kind;
+  const url = document.createElement('span');
+  url.className = 'url';
+  url.textContent = ep.ui;
+  const st = document.createElement('span');
+  st.className = 'st' + (ep.online ? ' on' : '');
+  st.textContent = ep.online ? '在线' : '离线';
+  div.append(tag, url, st);
+  if (allowOpen) {
+    div.style.cursor = 'pointer';
+    div.title = '打开';
+    const open = () => {
+      const u = new URL(ep.url);
+      if (token) u.searchParams.set('token', token);
+      location.href = u.toString();
+    };
+    div.onclick = open;
+    return { div, open };
+  }
+  return { div, open: null };
+}
+
+function render() {
+  const list = $('#list');
+  list.innerHTML = '';
+  const devs = (lastData && lastData.devices) || [];
+  if (!devs.length) { list.innerHTML = '<div class="card">没有配置设备（config/devices.json）</div>'; return; }
+  for (const d of devs) {
+    const card = document.createElement('div');
+    card.className = 'card' + (Object.values(d.endpoints || {}).some(e => e && e.online) ? '' : ' off');
+    const head = document.createElement('div');
+    head.className = 'head';
+    const dm = document.createElement('span');
+    dm.className = 'badge ' + (d.endpoints && Object.values(d.endpoints).some(e => e && e.online) ? 'on' : 'off');
+    const onlineKinds = (d.endpoints ? Object.values(d.endpoints) : []).filter(e => e && e.online).map(e => e.kind);
+    dm.textContent = isThisDevice(d) ? '本机' : (new Set(onlineKinds).size + ' 条路可用');
+    head.append(Object.assign(document.createElement('span'), { className: 'nm', textContent: d.name }), dm);
+    const note = document.createElement('div');
+    note.className = 'note';
+    note.textContent = d.note || '';
+    const eps = document.createElement('div');
+    eps.className = 'eps';
+    const order = ['lan', 'tailscale', 'public'];
+    let primaryUrl = null;
+    for (const k of order) {
+      const e = d.endpoints && d.endpoints[k];
+      if (!e || !e.url) continue;
+      const uiBase = e.url + '/';
+      const { div } = mkEp({ kind: k, url: e.url, online: e.online, ui: uiBase }, d, true);
+      eps.append(div);
+      if (e.online && !primaryUrl) primaryUrl = e.url;
+    }
+    if (primaryUrl) {
+      head.style.cursor = 'pointer';
+      head.title = '打开最快的可用入口（局域网优先）';
+      head.onclick = () => {
+        const u = new URL(primaryUrl);
+        if (token) u.searchParams.set('token', token);
+        location.href = u.toString();
+      };
+    }
+    if (!eps.children.length) {
+      const none = document.createElement('div');
+      none.className = 'note';
+      none.textContent = '还没有配置任何入口地址（局域网 / Tailscale / 公网）';
+      eps.append(none);
+    }
+    card.append(head, note, eps);
+    list.append(card);
+  }
+  renderSelf();
+}
+
+function isThisDevice(d) {
+  return lastData && (d.name === lastData.self || d.id === lastData.self);
+}
+
+function renderSelf() {
+  const box = $('#self');
+  box.innerHTML = '';
+  if (!lastData) return;
+  const self = lastData.devices.find(isThisDevice) || lastData.devices[0];
+  if (!self) return;
+  const rows = [];
+  for (const k of ['lan', 'tailscale', 'public']) {
+    const e = self.endpoints && self.endpoints[k];
+    if (!e || !e.url) continue;
+    const u = new URL(e.url);
+    if (token) u.searchParams.set('token', token);
+    rows.push({ kind: k, url: e.url, ui: u.toString(), online: e.online });
+  }
+  if (!rows.length) { box.textContent = '无'; return; }
+  for (const r of rows) {
+    const { div } = mkEp(r, self, false);
+    const btn = document.createElement('button');
+    btn.className = 'copybtn';
+    btn.textContent = '复制';
+    btn.onclick = async () => {
+      try { await navigator.clipboard.writeText(r.ui); btn.textContent = '已复制'; }
+      catch (e) { prompt('复制链接：', r.ui); return; }
+      setTimeout(() => btn.textContent = '复制', 1500);
+    };
+    div.append(btn);
+    box.append(div);
+  }
+}
+
+async function load(force) {
+  try {
+    const r = await fetch('/api/devices', { cache: 'no-store' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const data = await r.json();
+    if (data.token) token = data.token;
+    lastData = data;
+    render();
+    $('#msg').textContent = '';
+  } catch (e) {
+    $('#msg').textContent = '加载失败：' + e.message;
+  }
+}
+$('#btnRefresh').onclick = () => load();
+load();
+setInterval(() => load(), 5000);
+</script>
+</body>
+</html>

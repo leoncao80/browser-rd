@@ -1,0 +1,35 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>browser-rd · 鉴权</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0b0d12; color: #e6e9ef;
+    font: 14px/1.6 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+  .wrap { min-height: 100%; display: flex; align-items: center; justify-content: center; padding: 20px; }
+  form { width: min(380px, 94vw); background: #141821; border: 1px solid #232938; border-radius: 16px; padding: 24px; }
+  h1 { font-size: 17px; margin: 0 0 6px; }
+  .hint { color: #8b95a7; font-size: 12px; margin-bottom: 14px; }
+  input { width: 100%; background: #0d1119; color: #e6e9ef; border: 1px solid #2b3345;
+          border-radius: 9px; padding: 12px; font-size: 16px; outline: none; }
+  input:focus { border-color: #2563eb; }
+  button { margin-top: 12px; width: 100%; padding: 11px; border: 0; border-radius: 9px;
+           background: #2563eb; color: #fff; font-size: 15px; cursor: pointer; }
+  .err { color: #f87171; font-size: 12px; min-height: 18px; margin-bottom: 6px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <form method="get" action="/">
+    <h1>browser-rd</h1>
+    <div class="hint">需要访问令牌（保存在被控机 ~/.config/rd-agent/token）。</div>
+    <div class="err">{{ERR}}</div>
+    <input type="text" name="token" placeholder="访问令牌" autofocus autocomplete="off"
+           autocapitalize="off" autocorrect="off" spellcheck="false">
+    <button type="submit">进入</button>
+  </form>
+</div>
+</body>
+</html>

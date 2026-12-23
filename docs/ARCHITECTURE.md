@@ -1,0 +1,42 @@
+# Architecture
+
+browser-rd is a single-file Python agent (`agent.py`) plus a static browser client (`static/`). The agent uses only the Python standard library for networking (an asyncio HTTP + WebSocket implementation), with Pillow/numpy/python-xlib/opencv for capture, encoding, and input.
+
+## Controlled host (`agent.py`)
+
+1. **Capture**
+   - Linux X11: MIT-SHM zero-copy grab of the root window via ctypes (`XShmGetImage`), with a fallback to `ffmpeg -f x11grab` when SHM is unavailable.
+   - Windows: `PIL.ImageGrab` with monitor enumeration (`monitors()`) and selectable screen index.
+   - A grab worker runs ahead of the encoding loop so grab latency overlaps with encoding; input events wake the stream immediately for low click-to-pixel latency.
+
+2. **Diff and encode**
+   - Frames are compared against the previous frame in 64x64 blocks; changed blocks are merged into up to 32 rectangles (row-adjacent merge).
+   - Small text/UI regions are encoded as lossless PNG; larger or motion regions as JPEG with adaptive quality. `opencv-python-headless` is used for fast JPEG/PNG when installed; Pillow otherwise.
+   - A static scene drops to a low idle frame rate and periodically refines with lossless bands; motion raises frame rate briefly.
+
+3. **Bandwidth control**
+   - Each client has a byte-per-second budget estimated by connection class (remote/proxied vs local/Tailscale). The sender monitors queue depth and kernel write buffer; backlog lowers quality/frame rate, and idle time recovers it gradually.
+   - Audio packets are dropped before video when a client is congested and never trigger a video resync.
+
+4. **Transport**
+   - Custom asyncio WebSocket server (no third-party WS dependency). Binary messages carry frame bundles (`type=1/2`) or PCM audio (`type=3`); text messages carry JSON control events.
+   - Per-client send queue; overflow requests a full-screen resync instead of accumulating stale frames.
+
+5. **Input**
+   - Linux: python-xlib XTEST injection (`MotionNotify`, button 4/5 for scroll, key presses with modifier tracking), falling back to `xdotool`; cursor shape is read via `libXfixes` (`XFixesGetCursorImage`) and mapped to CSS cursor keywords.
+   - Windows: ctypes `SendInput` for absolute/relative mouse, buttons, wheel, and Unicode keyboard input.
+   - Clipboard: polls the host clipboard (0.6s) and broadcasts changes; accepts controller clipboard pushes and excludes the sender to avoid echo loops.
+
+6. **Cursor loop**
+   - Polls pointer position and cursor serial/name independently from screen capture (≈33–80ms), sending `cur` messages immediately even when the screen is static.
+
+## Controller (`static/index.html`, `static/devices.html`, `static/login.html`)
+
+- Vanilla JS + canvas; no build tooling. Frames are decoded off-thread (`createImageBitmap`) and drawn to an unscaled back buffer, then scaled once to the screen canvas.
+- Touch: single-finger move/click, long-press right-click or click-drag, two-finger pinch zoom/pan and scroll, draggable floating scroll wheel strip, hidden textarea for native IME composition.
+- Desktop: local OS cursor follows remote cursor shape via CSS `cursor`, pointer moves are coalesced at ~4ms.
+- Shared session cookie auth; login page for manual token entry; device list probes `/api/ping`.
+
+## Security model
+
+See `SECURITY.md` and `docs/PROTOCOL.md`. Key points: token authentication with derived session cookies, WebSocket `Origin` allow-listing, confirmation codes on by default, rate limiting, bounded message sizes, and path-traversal-safe static serving.

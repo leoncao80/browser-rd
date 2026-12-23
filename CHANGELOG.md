@@ -1,0 +1,36 @@
+# Changelog
+
+All notable changes to browser-rd are documented here. The project follows semantic versioning from `0.1.0`.
+
+## 0.1.0 — 2026-12-24
+
+First public release.
+
+### Added
+
+- Browser client (`static/index.html`) with canvas streaming over WebSocket, desktop mouse/keyboard support, touch modes (touchpad / direct), pinch zoom & pan, draggable floating scroll wheel strip, soft keyboard/IME input, modifier/function key panel, fullscreen mode.
+- Controlled-host agent (`agent.py`):
+  - Linux X11 capture (MIT-SHM zero-copy, ffmpeg x11grab fallback) and XTEST input injection, cursor shape sync via XFixes/libXfixes.
+  - Windows 10 capture via PIL.ImageGrab and input via ctypes SendInput, monitor enumeration.
+  - Adaptive delta-block encoding (64x64 blocks, PNG for small text regions, JPEG for motion), per-client bandwidth budget and congestion control, idle low frame rate, still-frame refinement.
+  - Bidirectional clipboard linkage (remote polling + controller push, echo prevention, multi-controller sync).
+  - Optional Linux audio streaming (PulseAudio/PipeWire monitor, WebSocket binary type 3 PCM).
+  - Device list page (`/devices`), login page, 6-digit confirmation code with desktop notification, session cookie auth.
+- Security hardening before release:
+  - `Origin` validation for `/ws` (same-origin or `RD_ALLOWED_ORIGINS`), 403 on missing/foreign origin.
+  - WebSocket accepts only HttpOnly session cookie or Bearer token; `?token=` limited to initial page access.
+  - Session cookie derived from per-process secret; `Secure` behind HTTPS reverse proxy.
+  - Constant-time token comparison, per-IP failure rate limiting, 1 MiB message limit including fragments.
+  - `/api/ping` reduced to `{"ok":true,"ver":"0.1.0"}`; startup logs omit tokens; `--print-url` prints token URLs on demand.
+  - Static path traversal rejection.
+  - Safe defaults: listens on `127.0.0.1` by default; confirmation code on by default (`--no-confirm` to disable).
+- Installer `deploy/install.sh` with flag parsing, `--dry-run`, `--help`, and safe defaults; Windows helper `deploy/windows/install.ps1`.
+- Deployment templates: `deploy/systemd/rd-agent.service`, `deploy/nginx.example.conf`, `deploy/frpc.example.toml`, `config/devices.example.json`.
+- Tests: `tests/test_security.py` (HTTP/WS auth, Origin, cookie, limits, rate limit) and `tests/ws_test.py` smoke test; GitHub Actions CI.
+- Documentation: English and Chinese README, `docs/PROTOCOL.md`, `docs/SELF_HOSTING.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `SECURITY.md`, `CONTRIBUTING.md`.
+
+### Known limitations
+
+- Linux capture requires X11 (Xorg); Wayland is not supported in this release.
+- No file transfer yet.
+- No multi-display selection UI yet (Windows capture supports selecting a screen internally).

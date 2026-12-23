@@ -1,0 +1,99 @@
+# browser-rd
+
+**Self-hosted remote desktop in your browser.** Run one Python agent on the controlled machine, open a web page on any phone/tablet/PC, and control it over LAN, Tailscale, or your own HTTPS reverse proxy. No accounts, no vendor relay, no telemetry.
+
+- Browser client: desktop and mobile (touch gestures, pinch zoom, on-screen scroll wheel, soft keyboard)
+- Controlled host: Linux X11 (Python + Xlib/XTEST) and Windows 10 (ctypes SendInput)
+- Transport: WebSocket over HTTP(S); no third-party server or account required
+- Self-host everything: token auth, optional 6-digit confirmation code, adaptive JPEG/PNG delta encoding
+
+[中文说明](README.zh-CN.md)
+
+## Quick start (controlled host)
+
+Requirements: Python 3.10+, Pillow, numpy; Linux also needs `python-xlib`, `xclip`, `xdotool`, `ffmpeg` (and optionally `opencv-python-headless` for faster encoding).
+
+```bash
+git clone https://github.com/<you>/browser-rd.git
+cd browser-rd
+cp config/devices.example.json config/devices.json   # optional device list for /devices
+./deploy/install.sh                                   # Linux X11: systemd --user service
+```
+
+Or run the agent directly in the foreground:
+
+```bash
+./run.sh                         # same as: python3 agent.py, listens on 127.0.0.1:8797 (default, safe)
+./run.sh --lan                   # also listen on 0.0.0.0 (trusted LAN / Tailscale only)
+python3 agent.py --print-url     # print URLs including the token (not logged)
+```
+
+On first start the agent generates `~/.config/rd-agent/token` (mode 0600). Open `http://127.0.0.1:8797/` on the controlled host, or `http://<host-ip>:8797/` if you enabled `--lan`; enter the token once and a session cookie is stored. `--print-url` prints links containing the token when you need them; avoid pasting them into logs.
+
+Windows 10/11:
+
+```powershell
+git clone https://github.com/<you>/browser-rd.git
+cd browser-rd
+.\deploy\windows\install.ps1          # checks Python, installs deps, registers logon task
+```
+
+See [docs/SELF_HOSTING.md](docs/SELF_HOSTING.md) for LAN, Tailscale, and public HTTPS (nginx + frp) recipes.
+
+## Security defaults
+
+- Binds `127.0.0.1:8797` by default. Use `--lan` (`RD_LAN=1`) only on a trusted LAN/Tailscale network; HTTP is **not encrypted**.
+- Connection confirmation code is **on by default** (`RD_CONFIRM=1`). Disable only on a trusted network with `--no-confirm`.
+- Tokens are compared in constant time; login failures are rate-limited per IP; WS messages are capped at 1 MiB.
+- WebSocket handshakes require a same-origin `Origin` header (or one listed in `RD_ALLOWED_ORIGINS`). `?token=` is only accepted for the initial page request; WebSocket auth uses an HttpOnly derived session cookie or `Authorization: Bearer`.
+- The session cookie is derived from a per-process secret, not the raw token, and gains `Secure` behind an HTTPS reverse proxy (`X-Forwarded-Proto: https`).
+- `/api/ping` only returns `{"ok":true,"ver":"..."}`; device details require authentication.
+- Startup output never prints the token; the token is also not written to logs.
+
+See [SECURITY.md](SECURITY.md) for threat model and reporting.
+
+## Your browser needs a secure context for clipboard sync
+
+Automatic two-way clipboard sync uses `navigator.clipboard`, which browsers only expose in secure contexts (`https://` or `localhost`). Over plain `http://192.0.2.10:8797` you can still sync clipboard text via the **Clipboard** button / paste dialog (paste once and it is sent to the controlled host). Use HTTPS (e.g. Tailscale Serve or your own reverse proxy) for fully automatic sync.
+
+## Highlights
+
+- Fast adaptive streaming: changed 64x64 blocks, PNG for small text/UI regions, JPEG for motion, bandwidth budget + congestion control, idle low-fps mode
+- Low-latency input: XTEST (X11) / SendInput (Windows), pointer coalescing, scroll wheel with accumulation, cursor shape sync (arrow/hand/text/resize)
+- Mobile UX: touchpad and direct-touch modes, pinch zoom/pan, floating draggable scroll wheel strip, soft keyboard with IME composition, on-screen modifier keys
+- Audio (Linux): PulseAudio/PipeWire monitor capture streamed as WebSocket binary type 3 (PCM s16le)
+- Clipboard linkage: remote changes pushed to controllers; controlled host polling pushes changes back; clipboard fallbacks for HTTP contexts
+- Optional audio, TOTP-free 6-digit confirmation code shown as desktop notification
+
+## Limitations (v0.1)
+
+- **Linux only supports X11** (Xorg). Wayland is not supported yet.
+- Windows 10 is the tested Windows target; UAC-elevated windows may capture as black, and post-login/lock screen requires a dedicated interaction evaluation.
+- Single display capture UI: Windows capture selects a monitor internally but there is no UI to switch displays yet; Linux X11 captures the full X screen.
+- No file transfer yet (planned, priority ahead of Wayland).
+- No built-in public relay/account service, no auto-update.
+- Plain HTTP is unencrypted: only use it on LAN/Tailscale, or put TLS in front for public exposure.
+
+## Documentation
+
+- [docs/PROTOCOL.md](docs/PROTOCOL.md) — HTTP endpoints, WebSocket auth, binary frame and JSON message formats
+- [docs/SELF_HOSTING.md](docs/SELF_HOSTING.md) — LAN, Tailscale, nginx + frp + TLS deployment templates
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — capture, encoding, bandwidth adaptation, input pipeline
+- [docs/ROADMAP.md](docs/ROADMAP.md) — next features (file transfer, multi-display, Wayland)
+- [SECURITY.md](SECURITY.md) — threat model and reporting
+- [CONTRIBUTING.md](CONTRIBUTING.md) — development and test commands
+- [CHANGELOG.md](CHANGELOG.md) — release history
+
+## Tests
+
+```bash
+python3 -m py_compile agent.py
+python3 tests/test_security.py        # HTTP/WS auth, Origin, cookie, limits (no X11 needed)
+python3 tests/ws_test.py http://127.0.0.1:8797   # live smoke test (needs a running agent + token)
+```
+
+## License
+
+AGPL-3.0-or-later. See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+Inspired by NoMachine's local-cursor prediction and Other remote-desktop projects; no third-party code was copied.

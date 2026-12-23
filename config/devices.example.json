@@ -1,0 +1,21 @@
+{
+  "_comment": "Device list served by /devices. Copy to config/devices.json and replace with your own hosts. Values may be bare host/IP (agent port is appended) or full http(s):// URLs. Example addresses use RFC 5737 / RFC 6598 documentation ranges.",
+  "devices": [
+    {
+      "id": "linux-host",
+      "name": "linux-host",
+      "lan": "192.0.2.10",
+      "tailscale": "100.64.0.2",
+      "public": "https://rd.example.com",
+      "note": "Linux X11 host (GNOME on Xorg) · 1920x1080"
+    },
+    {
+      "id": "windows-host",
+      "name": "windows-host",
+      "lan": "192.0.2.11",
+      "tailscale": "",
+      "public": "",
+      "note": "Windows 10 host"
+    }
+  ]
+}

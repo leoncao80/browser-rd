@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  unit:
+    name: Unit tests (${{ matrix.os }}, Python ${{ matrix.python }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest]
+        python: ["3.10", "3.12"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+      - name: Compile
+        run: python -m py_compile agent.py tests/ws_test.py tests/test_security.py tests/throttle_proxy.py
+      - name: Security and protocol unit tests
+        run: python tests/test_security.py
+
+  smoke-linux:
+    name: Live smoke test (Xvfb)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install system and Python dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xclip xdotool ffmpeg
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+      - name: Start agent under Xvfb and run WS smoke test
+        run: |
+          set -e
+          xvfb-run -a python3 agent.py --port 8797 --no-confirm --token ci-test-token \
+            --token-file /tmp/rd-ci-token --devices config/devices.example.json \
+            >/tmp/rd-agent.out 2>&1 &
+          AGENT_PID=$!
+          trap 'kill $AGENT_PID 2>/dev/null || true' EXIT
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:8797/api/ping >/dev/null 2>&1; then break; fi
+            sleep 0.5
+          done
+          curl -fsS http://127.0.0.1:8797/api/ping
+          RD_TOKEN=ci-test-token python3 tests/ws_test.py http://127.0.0.1:8797

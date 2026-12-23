@@ -1,0 +1,21 @@
+# Roadmap
+
+Priorities agreed for the next releases (Wayland is intentionally later):
+
+## v0.2
+
+1. **File transfer**
+   - Browser upload/download with explicit allow-listed directories on the agent.
+   - Size limits, filename sanitization, progress display, opt-in enable flag.
+2. **Multi-display**
+   - Enumerate monitors on Linux X11 (RandR) and Windows.
+   - Protocol + UI display selector; correct input coordinate mapping per display.
+3. Clipboard/file privacy controls (optional disable flags) and configuration file precedence (CLI > env > config.json).
+
+## v0.3+
+
+- Wayland support via xdg-desktop-portal ScreenCast + PipeWire (and remote input strategy).
+- Configurable per-device tokens, audit logging (local, opt-in).
+- Optional IPv6/TLS helpers and packagings; third-party integrations.
+
+Not planned: built-in public relay/account cloud, telemetry, auto-update service.

@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# browser-rd 被控端 systemd --user 模板（deploy/install.sh 会自动生成到 ~/.config/systemd/user/）
+# 默认安全：RD_LAN=0 只监听 127.0.0.1；RD_CONFIRM=1 首次连接需要屏上 6 位确认码。
+[Unit]
+Description=browser-rd agent (8797)
+After=graphical-session.target network-online.target
+Wants=graphical-session.target
+
+[Service]
+Type=simple
+Environment=DISPLAY=:0
+Environment=XAUTHORITY=%h/.Xauthority
+Environment=RD_CONFIRM=1
+Environment=RD_LAN=0
+# WorkingDirectory=/path/to/browser-rd
+ExecStartPre=/bin/sh -c 'for i in $(seq 1 90); do [ -e /tmp/.X11-unix/X0 ] && [ -f "$HOME/.Xauthority" ] && exit 0; sleep 1; done; exit 0'
+ExecStart=/usr/bin/python3 /path/to/browser-rd/agent.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target

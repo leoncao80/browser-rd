@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Example frpc proxy entry: VPS frps -> agent on 127.0.0.1:8797
+# Replace rd.example.com with your own domain and configure matching nginx server_name.
+
+[[proxies]]
+name = "rd_web"
+type = "http"
+localIP = "127.0.0.1"
+localPort = 8797
+customDomains = ["rd.example.com"]
