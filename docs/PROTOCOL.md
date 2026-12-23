@@ -53,8 +53,8 @@ Cookie: rd_token=<session>            # or Authorization: Bearer <token>
 
 | Type | Fields | Meaning |
 |---|---|---|
-| `hello` | `name, w, h, fps, ver, input, confirm, cursor, audio, files` | Authenticated; `input` is `x11` or `win`; `audio`/`files` indicate support |
-| `screen` | `w, h` | Remote resolution changed |
+| `hello` | `name, w, h, fps, ver, input, confirm, cursor, audio, files, disp, monitors` | Authenticated; `input` is `x11` or `win`; `audio`/`files` indicate support; `disp` is the active monitor index and `monitors` the enumerated list |
+| `screen` | `w, h, i, monitors` | Active monitor or remote resolution changed; `i` is the new monitor index and `monitors` the full list |
 | `cur` | `x, y, vis, cs` | Cursor position and CSS cursor kind (`default`, `pointer`, `text`, `move`, `ew-resize`, ...) |
 | `clip` | `text, src` | Clipboard text changed (`src` is `"remote"`) |
 | `audio` | `on, rate, ch, err` | Audio stream state |
@@ -114,13 +114,28 @@ The client draws rectangles in order onto its unscaled back buffer, then scales 
 | `getclip` | — | Request current remote clipboard (`clip` reply) |
 | `audio` | `on` (0/1) | Subscribe/unsubscribe from audio packets |
 | `resync` | — | Request full-screen resend |
-| `screen` | `i` | Windows only: select monitor index |
+| `screen` | `i` | Select monitor index (all platforms); answered/broadcast as a server `screen` message |
 | `ping` | `ts` | Liveness; answered with `pong` |
 | `confirm` | `code` | Answer a pending confirmation prompt |
 
 Cursor kinds follow CSS `cursor` keywords; `cs` is one of `default`, `pointer`, `text`, `crosshair`, `wait`, `progress`, `move`, `grab`, `grabbing`, `not-allowed`, `help`, `zoom-in`, `zoom-out`, `context-menu`, `copy`, `alias`, `cell`, `vertical-text`, `all-scroll`, and resize variants (`n-resize`, `sw-resize`, `ew-resize`, `ns-resize`, `nwse-resize`, etc.).
 
-## 5. File transfer API
+## 5. Multi-display
+
+At `hello` and after every `screen` message the agent includes `monitors`, a list of objects:
+
+```json
+{"i": 0, "name": "HDMI-1", "x": 0, "y": 0, "w": 1920, "h": 1080, "primary": true}
+```
+
+- `x`, `y` are virtual-desktop coordinates; `w`, `h` are the monitor's pixel size; exactly one entry has `primary: true`.
+- Linux X11 enumerates via RandR 1.5 `GetMonitors`, RandR 1.2 CRTCs, then the `xrandr --listmonitors` CLI, falling back to a single screen.
+- Windows enumerates via `EnumDisplayMonitors`.
+- The agent captures only the selected monitor and maps all client input coordinates (`m`, `b`, `c`, `s`) from monitor-relative to virtual-desktop coordinates before injecting them (`XTEST` on X11, normalized virtual-desktop `SendInput` on Windows). `mm` relative motion is unchanged.
+- Cursor `cur` messages (`x`, `y`) are monitor-relative. Frame rectangles are relative to the selected monitor's top-left corner.
+- Switching is server-wide: `{"t":"screen","i":N}` switches the active monitor and broadcasts `screen` + a full-frame resync to all controllers.
+
+## 6. File transfer API
 
 Disabled by default. The agent must be started with `--files`; only directories passed via `--files-dir` (repeatable) or `RD_FILES_DIRS` (path-separator separated) are accessible. The default root when enabled is `~/rd-files`. All endpoints require normal auth (cookie/Bearer, rate-limited); `POST /api/files/upload` also rejects a foreign or mismatched `Origin` when the header is present.
 

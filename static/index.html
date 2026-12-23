@@ -41,6 +41,8 @@
          border-radius: 7px; padding: 6px 9px; font-size: 12px; cursor: pointer; text-decoration: none; white-space: nowrap; }
   #bar button:active { background: #2b3446; }
   #bar button.pri { background: #2563eb; border-color: #2563eb; color: #fff; }
+  #bar select#dispSel { background: #1f2634; color: #dbe2ee; border: 1px solid #2c3548; border-radius: 7px;
+                        padding: 6px 8px; font-size: 12px; max-width: 30vw; }
   #stage { position: relative; flex: 1 1 auto; overflow: hidden; background: #000;
            touch-action: none; user-select: none; -webkit-user-select: none; cursor: default; }
   /* 桌面鼠标：直接显示本机系统光标（零延迟、0 抖动）；触控模式才用覆盖层箭头 */
@@ -174,6 +176,7 @@
     <span class="dot" id="dot"></span>
     <span id="name">…</span>
     <span id="stat"></span>
+    <select id="dispSel" title="选择要查看/控制的显示器" style="display:none"></select>
     <span class="sp"></span>
     <button id="btnType" class="pri" title="唤起手机原生输入法打字（再点收起）">打字</button>
     <button id="btnKb" title="打开/关闭功能键面板：Esc/Ctrl/Tab/方向/滚轮等">按键</button>
@@ -313,6 +316,8 @@
   let clipPendingRead = false;     // 回到页面后需在用户手势里读一次本机剪贴板
   // 文件传输（被控端 --files 开启后可用）
   let filesAvailable = false, fileRoots = [], fRoot = 0, fPath = '', fBusy = false;
+  // 多显示器
+  let monitors = [], dispI = 0;
 
   // ---------- 画布 / 布局（缩放平移视图；远端画面先画到后备画布再单次缩放上屏） ----------
   const back = document.createElement('canvas');
@@ -594,6 +599,7 @@
       lastClip = ''; localClipLast = null; localClipSeen = false;
       clipAway = false; clipPendingRead = false; clipReadBlocked = false;
       audioOn = false; stopAudioPlayback(); updateAudioBtns();
+      $('#dispSel').style.display = 'none';
       setOverlay(false);
       curKind = '';
       applyStageCursor();
@@ -631,6 +637,7 @@
       applyCursorKind('default');
       cur.vis = 1; layoutCursor();
       setStatus('on', '');
+      setupMonitors(m.disp || 0, m.monitors || []);
       filesAvailable = !!m.files;
       $('#btnFiles').style.display = filesAvailable ? '' : 'none';
       hideTipSoon();
@@ -663,6 +670,8 @@
       return;
     }
     if (m.t === 'screen') {
+      if (m.monitors) setupMonitors(typeof m.i === 'number' ? m.i : dispI, m.monitors);
+      else dispI = typeof m.i === 'number' ? m.i : dispI;
       setRemoteSize(m.w, m.h);
       return;
     }
@@ -1686,6 +1695,29 @@
     clipPendingRead = true;
     setTimeout(() => pullLocalClip(true, true), 80);
   });
+
+  // ---------- 多显示器 ----------
+  function setupMonitors(i, mons) {
+    monitors = Array.isArray(mons) ? mons : [];
+    dispI = Number(i) || 0;
+    const sel = $('#dispSel');
+    if (!sel) return;
+    if (monitors.length <= 1) { sel.style.display = 'none'; return; }
+    sel.textContent = '';
+    monitors.forEach(m => {
+      const o = document.createElement('option');
+      o.value = String(m.i);
+      o.textContent = (m.primary ? '★ ' : '') + (m.name || ('屏幕' + (m.i + 1))) +
+                      ' ' + m.w + '×' + m.h;
+      if (m.i === dispI) o.selected = true;
+      sel.appendChild(o);
+    });
+    sel.style.display = '';
+  }
+  $('#dispSel').onchange = () => {
+    const v = parseInt($('#dispSel').value, 10);
+    if (!isNaN(v)) send({ t: 'screen', i: v });
+  };
 
   // ---------- 文件传输 ----------
   function fmtSize(n) {

@@ -7,9 +7,9 @@ Priorities agreed for the next releases (Wayland is intentionally later):
 1. ~~**File transfer**~~ — implemented (`--files`, `--files-dir`, `--files-max-mb`; `GET /api/files`, `POST /api/files/upload`, `GET /api/files/download`; 「文件」panel in the client)
    - ~~Browser upload/download with explicit allow-listed directories on the agent.~~
    - ~~Size limits, filename sanitization, progress display, opt-in enable flag.~~
-2. **Multi-display**
-   - Enumerate monitors on Linux X11 (RandR) and Windows.
-   - Protocol + UI display selector; correct input coordinate mapping per display.
+2. ~~**Multi-display**~~ — implemented
+   - ~~Enumerate monitors on Linux X11 (RandR 1.5/1.2/xrandr) and Windows (EnumDisplayMonitors).~~
+   - ~~Protocol + UI display selector (toolbar `select` shown when >1 monitor); correct per-display input/cursor coordinate mapping.~~
 3. Clipboard/file privacy controls (optional disable flags) and configuration file precedence (CLI > env > config.json).
 
 ## v0.3+

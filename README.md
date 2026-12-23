@@ -77,13 +77,13 @@ Automatic two-way clipboard sync uses `navigator.clipboard`, which browsers only
 - Audio (Linux): PulseAudio/PipeWire monitor capture streamed as WebSocket binary type 3 (PCM s16le)
 - Clipboard linkage: remote changes pushed to controllers; controlled host polling pushes changes back; clipboard fallbacks for HTTP contexts
 - Optional file transfer (opt-in `--files`): allow-listed directories, browser upload/download with progress, size limits, filename sanitization, atomic writes, HTTP Range downloads
+- Multi-display: enumerates monitors on Linux X11 (RandR) and Windows, toolbar display selector, per-monitor capture and input/cursor coordinate mapping
 - Optional audio, TOTP-free 6-digit confirmation code shown as desktop notification
 
 ## Limitations (v0.1)
 
 - **Linux only supports X11** (Xorg). Wayland is not supported yet.
 - Windows 10 is the tested Windows target; UAC-elevated windows may capture as black, and post-login/lock screen requires a dedicated interaction evaluation.
-- Single display capture UI: Windows capture selects a monitor internally but there is no UI to switch displays yet; Linux X11 captures the full X screen.
 - No built-in public relay/account service, no auto-update.
 - Plain HTTP is unencrypted: only use it on LAN/Tailscale, or put TLS in front for public exposure.
 
@@ -103,6 +103,7 @@ Automatic two-way clipboard sync uses `navigator.clipboard`, which browsers only
 python3 -m py_compile agent.py
 python3 tests/test_security.py        # HTTP/WS auth, Origin, cookie, limits (no X11 needed)
 python3 tests/test_files.py           # file transfer: allow-list, traversal, upload/download (no X11 needed)
+python3 tests/test_display.py         # multi-display: enumeration, switching, coordinate mapping (no X11 needed)
 python3 tests/ws_test.py http://127.0.0.1:8797   # live smoke test (needs a running agent + token)
 ```
 

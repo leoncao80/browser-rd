@@ -146,6 +146,161 @@ def x11_geometry(display: str) -> Tuple[int, int]:
     return 1920, 1080
 
 
+def x11_monitors(display: str) -> List[dict]:
+    """Linux X11 显示器枚举：RandR 1.5 GetMonitors → RandR 1.2 CRTC → xrandr CLI。
+
+    返回 [{"i", "name", "x", "y", "w", "h", "primary"}]，x/y 为虚拟桌面坐标。
+    """
+    try:
+        from Xlib import display as xdisplay  # type: ignore
+        from Xlib.ext import randr  # type: ignore
+
+        d = xdisplay.Display(display)
+        try:
+            if not (d.has_extension("RANDR") or d.has_extension("RandR")):
+                raise RuntimeError("no RandR")
+            root = d.screen().root
+            # RandR 1.5: xrandr_get_monitors
+            if hasattr(root, "xrandr_get_monitors"):
+                try:
+                    rep = root.xrandr_get_monitors(True)
+                    out = []
+                    for m in getattr(rep, "monitors", []) or []:
+                        if not m.width_in_pixels or not m.height_in_pixels:
+                            continue
+                        try:
+                            nm = d.get_atom_name(m.name)
+                        except Exception:
+                            nm = ""
+                        out.append({
+                            "i": len(out), "name": nm or f"mon-{len(out) + 1}",
+                            "x": int(m.x), "y": int(m.y),
+                            "w": int(m.width_in_pixels), "h": int(m.height_in_pixels),
+                            "primary": bool(getattr(m, "primary", False)),
+                        })
+                    if out:
+                        return out
+                except Exception:
+                    pass
+            # RandR 1.2 fallback: screen resources + CRTC info
+            res = root.xrandr_get_screen_resources()
+            names = {}
+            try:
+                for o in getattr(res, "outputs", []) or []:
+                    oi = d.xrandr_get_output_info(o, res.config_timestamp)
+                    if getattr(oi, "crtc", 0):
+                        names[int(oi.crtc)] = d.get_atom_name(oi.name)
+            except Exception:
+                pass
+            out = []
+            for crtc in getattr(res, "crtcs", []) or []:
+                try:
+                    ci = d.xrandr_get_crtc_info(crtc, res.config_timestamp)
+                except Exception:
+                    continue
+                if not ci.width or not ci.height:
+                    continue
+                out.append({
+                    "i": len(out), "name": names.get(int(crtc)) or f"CRTC-{len(out)}",
+                    "x": int(ci.x), "y": int(ci.y),
+                    "w": int(ci.width), "h": int(ci.height), "primary": False,
+                })
+            if out:
+                return out
+        finally:
+            try:
+                d.close()
+            except Exception:
+                pass
+    except Exception:
+        pass
+    # xrandr CLI fallback
+    try:
+        xrandr = shutil.which("xrandr")
+        if xrandr:
+            out = subprocess.run([xrandr, "--listmonitors"], capture_output=True,
+                                 text=True, timeout=3,
+                                 env={**os.environ, "DISPLAY": display}).stdout or ""
+            mons: List[dict] = []
+            for ln in out.splitlines():
+                m = re.match(r"\s*\d+:\s+([+*]*)(\S+)\s+(\d+)/\d+x(\d+)/\d+\+(\d+)\+(\d+)", ln)
+                if not m:
+                    continue
+                mons.append({
+                    "i": len(mons), "name": m.group(2),
+                    "w": int(m.group(3)), "h": int(m.group(4)),
+                    "x": int(m.group(5)), "y": int(m.group(6)),
+                    "primary": "*" in m.group(1),
+                })
+            if mons:
+                return mons
+    except Exception:
+        pass
+    return []
+
+
+def win_monitors() -> List[dict]:
+    """Windows 显示器枚举（EnumDisplayMonitors），返回虚拟桌面坐标。"""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        rects: List[Tuple[int, int, int, int, bool]] = []
+
+        class MONITORINFO(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                        ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+
+        PROC = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p,
+                                  ctypes.POINTER(wintypes.RECT), ctypes.c_void_p)
+
+        def cb(hmon, hdc, lprc, data):
+            mi = MONITORINFO()
+            mi.cbSize = ctypes.sizeof(MONITORINFO)
+            if ctypes.windll.user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+                r = mi.rcMonitor
+                rects.append((int(r.left), int(r.top), int(r.right - r.left),
+                              int(r.bottom - r.top), bool(mi.dwFlags & 1)))
+            return 1
+
+        ctypes.windll.user32.EnumDisplayMonitors(0, None, PROC(cb), 0)
+        out = []
+        for i, (x, y, w, h, pri) in enumerate(rects):
+            if w > 0 and h > 0:
+                out.append({"i": i, "name": f"Display-{i + 1}", "x": x, "y": y,
+                            "w": w, "h": h, "primary": pri})
+        if out:
+            return out
+    except Exception:
+        pass
+    return []
+
+
+def enumerate_monitors(display: str) -> List[dict]:
+    """枚举显示器；拿不到时回退单屏（当前 X 尺寸 / 1920x1080）。"""
+    mons = win_monitors() if IS_WIN else x11_monitors(display)
+    if not mons:
+        w, h = (1920, 1080) if IS_WIN else x11_geometry(display)
+        mons = [{"i": 0, "name": "screen", "x": 0, "y": 0,
+                 "w": int(w), "h": int(h), "primary": True}]
+    # 重编号并保证恰好一个 primary（默认第一块）
+    has_primary = False
+    for i, m in enumerate(mons):
+        m["i"] = i
+        p = bool(m.get("primary")) and not has_primary
+        if p:
+            has_primary = True
+        m["primary"] = p
+    if not has_primary and mons:
+        mons[0]["primary"] = True
+    out: List[dict] = []
+    for i, m in enumerate(mons):
+        out.append({"i": i, "name": str(m.get("name") or f"screen-{i + 1}"),
+                    "x": int(m.get("x", 0)), "y": int(m.get("y", 0)),
+                    "w": int(m.get("w") or 1), "h": int(m.get("h") or 1),
+                    "primary": bool(m.get("primary"))})
+    return out
+
+
 def encode_jpeg(bgra, quality: int, s444: bool) -> bytes:
     """BGRA (h,w,4) uint8 → JPEG 字节。优先 cv2（libjpeg-turbo），兜底 PIL。"""
     if cv2 is not None:
@@ -211,9 +366,12 @@ class CaptureBase:
 
 
 class XShmCapture(CaptureBase):
-    """X11 MIT-SHM 抓屏：XShmGetImage 直接写共享内存，numpy 零拷贝 view（1080p ~5ms/帧）。"""
+    """X11 MIT-SHM 抓屏：XShmGetImage 直接写共享内存，numpy 零拷贝 view（1080p ~5ms/帧）。
 
-    def __init__(self, display: str):
+    monitor 非空时只抓该显示器区域（x/y/w/h 为虚拟桌面坐标）。
+    """
+
+    def __init__(self, display: str, monitor: Optional[dict] = None):
         import ctypes
         import ctypes.util
         from ctypes import (CDLL, POINTER, Structure, byref, c_char_p, c_int, c_long,
@@ -299,7 +457,13 @@ class XShmCapture(CaptureBase):
             raise RuntimeError("X 服务器无 MIT-SHM")
         wa = WA()
         X11.XGetWindowAttributes(d, self.root, byref(wa))
-        self.w, self.h, self.depth = int(wa.width), int(wa.height), int(wa.depth)
+        root_w, root_h, self.depth = int(wa.width), int(wa.height), int(wa.depth)
+        if monitor:
+            self.mx, self.my = int(monitor["x"]), int(monitor["y"])
+            self.w, self.h = int(monitor["w"]), int(monitor["h"])
+        else:
+            self.mx, self.my = 0, 0
+            self.w, self.h = root_w, root_h
         self.libc = libc
         self.bufs = []          # 双缓冲：[(SI, XImage*, view), ...]，抓屏线程与编码并行
         for _ in range(2):
@@ -330,7 +494,7 @@ class XShmCapture(CaptureBase):
 
     def grab(self, slot: int = 0):
         si, img, view = self.bufs[slot]
-        ok = self.Xext.XShmGetImage(self.d, self.root, img, 0, 0, 0xFFFFFFFF)
+        ok = self.Xext.XShmGetImage(self.d, self.root, img, self.mx, self.my, 0xFFFFFFFF)
         if not ok:
             raise EOFError("XShmGetImage 失败")
         return view
@@ -441,9 +605,14 @@ class GrabThread(threading.Thread):
 class FfmpegCapture(CaptureBase):
     """兜底：ffmpeg x11grab → rawvideo bgr0（阻塞读管道，只在抓屏线程调用）。"""
 
-    def __init__(self, display: str):
+    def __init__(self, display: str, monitor: Optional[dict] = None):
         self.display = display
-        self.w, self.h = x11_geometry(display)
+        if monitor:
+            self.mx, self.my = int(monitor["x"]), int(monitor["y"])
+            self.w, self.h = int(monitor["w"]), int(monitor["h"])
+        else:
+            self.mx, self.my = 0, 0
+            self.w, self.h = x11_geometry(display)
         self.proc = None
         self.buf = None
         self.mv = None
@@ -453,7 +622,7 @@ class FfmpegCapture(CaptureBase):
         self.proc = subprocess.Popen(
             [ff, "-loglevel", "error", "-nostdin", "-f", "x11grab",
              "-framerate", str(max(ACTIVE_FPS, 25)), "-video_size", f"{self.w}x{self.h}",
-             "-i", f"{self.display}+0,0", "-f", "rawvideo", "-pix_fmt", "bgr0", "-"],
+             "-i", f"{self.display}+{self.mx},{self.my}", "-f", "rawvideo", "-pix_fmt", "bgr0", "-"],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             env={**os.environ, "DISPLAY": self.display}, bufsize=self.w * self.h * 4,
         )
@@ -489,49 +658,18 @@ class FfmpegCapture(CaptureBase):
 
 
 class WinCapture(CaptureBase):
-    """Windows：PIL.ImageGrab（GDI）。支持多显示器枚举/选择主屏。"""
+    """Windows：PIL.ImageGrab（GDI）。monitor 指定抓取区域（虚拟桌面坐标）。"""
 
-    def __init__(self, screen: int = 0):
-        self.screen = screen
-        mons = self.monitors()
-        if self.screen >= len(mons):
-            self.screen = 0
-        _, _, self.w, self.h = mons[self.screen]
-
-    def monitors(self) -> List[Tuple[int, int, int, int]]:
-        try:
-            import ctypes
-            from ctypes import wintypes
-            rects: List[Tuple[int, int, int, int]] = []
-
-            class MONITORINFO(ctypes.Structure):
-                _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
-                            ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
-
-            PROC = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p,
-                                      ctypes.POINTER(wintypes.RECT), ctypes.c_void_p)
-
-            def cb(hmon, hdc, lprc, data):
-                mi = MONITORINFO()
-                mi.cbSize = ctypes.sizeof(MONITORINFO)
-                if ctypes.windll.user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
-                    r = mi.rcMonitor
-                    rects.append((r.left, r.top, r.right - r.left, r.bottom - r.top))
-                return 1
-
-            ctypes.windll.user32.EnumDisplayMonitors(0, None, PROC(cb), 0)
-            if rects:
-                return rects
-        except Exception:
-            pass
-        return [(0, 0, 1920, 1080)]
+    def __init__(self, monitor: Optional[dict] = None):
+        if monitor:
+            self.x0, self.y0 = int(monitor["x"]), int(monitor["y"])
+            self.w, self.h = int(monitor["w"]), int(monitor["h"])
+        else:
+            self.x0, self.y0 = 0, 0
+            self.w, self.h = 1920, 1080
 
     def grab(self):
-        mons = self.monitors()
-        if self.screen >= len(mons):
-            self.screen = 0
-        _, _, w, h = mons[self.screen]
-        x0, y0 = mons[self.screen][0], mons[self.screen][1]
+        x0, y0, w, h = self.x0, self.y0, self.w, self.h
         img = ImageGrab.grab(bbox=(x0, y0, x0 + w, y0 + h), all_screens=True).convert("RGB")
         rgb = np.asarray(img)
         self.w, self.h = img.size
@@ -619,14 +757,14 @@ def pulse_monitor_source() -> Optional[str]:
     return None
 
 
-def make_capture(display: str) -> CaptureBase:
+def make_capture(display: str, monitor: Optional[dict] = None) -> CaptureBase:
     if IS_WIN:
-        return WinCapture()
+        return WinCapture(monitor)
     try:
-        return XShmCapture(display)
+        return XShmCapture(display, monitor)
     except Exception as e:
         log("XShm 抓屏不可用，回退 ffmpeg x11grab：", e)
-        return FfmpegCapture(display)
+        return FfmpegCapture(display, monitor)
 
 
 def dirty_grid(frame, prev, B: int = BLOCK):
@@ -1177,8 +1315,17 @@ class WinInput:
         self._send(inp)
 
     def move_to(self, x, y):
-        sw, sh = self.u.GetSystemMetrics(0), self.u.GetSystemMetrics(1)
-        self._mouse(int(x * 65535 / max(1, sw - 1)), int(y * 65535 / max(1, sh - 1)), 0,
+        # SendInput 绝对坐标归一化到整个虚拟桌面（含多显示器负坐标/偏移）
+        vx = self.u.GetSystemMetrics(76)   # SM_XVIRTUALSCREEN
+        vy = self.u.GetSystemMetrics(77)   # SM_YVIRTUALSCREEN
+        vw = self.u.GetSystemMetrics(78)   # SM_CXVIRTUALSCREEN
+        vh = self.u.GetSystemMetrics(79)   # SM_CYVIRTUALSCREEN
+        if vw <= 0 or vh <= 0:
+            vx = vy = 0
+            vw, vh = self.u.GetSystemMetrics(0), self.u.GetSystemMetrics(1)
+        ax = max(0, min(vw - 1, int(x) - vx))
+        ay = max(0, min(vh - 1, int(y) - vy))
+        self._mouse(int(ax * 65535 / max(1, vw - 1)), int(ay * 65535 / max(1, vh - 1)), 0,
                     0x0001 | 0x8000)
 
     def move_rel(self, dx, dy):
@@ -1501,7 +1648,7 @@ class StreamWorker(threading.Thread):
         self.q = QUALITY_DEFAULT
         self.seq = 0
         self.ema = 30000.0
-        self.next_screen = None
+        self.cap_monitor = None
         self.budget = float(BPS_LOOPBACK_START)
         self.next_t = 0.0
         self.boost_until = 0.0
@@ -1606,15 +1753,24 @@ class StreamWorker(threading.Thread):
                     self.wake.wait(0.08)
                     self.wake.clear()
                     continue
-                if self.next_screen is not None and self.capture is not None:
+                # 切换显示器：释放旧抓屏重建（区域/坐标不同）
+                if self.capture is not None and self.cap_monitor != a.monitor_i:
                     try:
-                        self.capture.screen = int(self.next_screen)
+                        self.grabber.close()
                     except Exception:
                         pass
-                    self.next_screen = None
+                    try:
+                        self.capture.close()
+                    except Exception:
+                        pass
+                    self.capture = None
+                    self.grabber = None
+                    self.grab_pending = False
                     self.prev = None
                 if self.capture is None:
-                    self.capture = make_capture(a.display)
+                    mon = a.cur_monitor()
+                    self.capture = make_capture(a.display, mon)
+                    self.cap_monitor = a.monitor_i
                     self.grabber = GrabThread(self.capture, self.stop_ev,
                                               use_shm=isinstance(self.capture, XShmCapture))
                     self.grabber.start()
@@ -2075,6 +2231,14 @@ class Agent:
             except Exception:
                 self.w, self.h = 1920, 1080
         self.inp = WinInput() if IS_WIN else X11Input(self.display)
+        self.monitors = self._load_monitors()
+        # 默认选主屏（Windows 无 primary 标记时选第 0 块）
+        self.monitor_i = 0
+        for m in self.monitors:
+            if m.get("primary"):
+                self.monitor_i = int(m["i"])
+                break
+        self.w, self.h = self.monitors[self.monitor_i]["w"], self.monitors[self.monitor_i]["h"]
         self.last_clip = ""
         self.clip_from_client = None
         self.fail_log: Dict[str, Tuple[int, float]] = {}
@@ -2111,6 +2275,54 @@ class Agent:
         except Exception as e:
             log("读 token 失败，使用临时 token：", e)
             return secrets.token_urlsafe(24)
+
+    # ---- 显示器 ----
+    def _load_monitors(self) -> List[dict]:
+        try:
+            mons = enumerate_monitors(self.display)
+        except Exception as e:
+            log("枚举显示器失败，回退单屏：", repr(e))
+            mons = []
+        if not mons:
+            w, h = (1920, 1080) if IS_WIN else x11_geometry(self.display)
+            mons = [{"i": 0, "name": "screen", "x": 0, "y": 0,
+                     "w": int(w), "h": int(h), "primary": True}]
+        return mons
+
+    def cur_monitor(self) -> dict:
+        try:
+            return self.monitors[self.monitor_i]
+        except Exception:
+            return self.monitors[0]
+
+    def screen_to_global(self, x: int, y: int) -> Tuple[int, int]:
+        """客户端显示器坐标 → 虚拟桌面坐标（用于输入注入）。"""
+        m = self.cur_monitor()
+        return int(x) + int(m["x"]), int(y) + int(m["y"])
+
+    def global_to_screen(self, x: int, y: int) -> Tuple[int, int]:
+        """虚拟桌面坐标 → 客户端显示器坐标（用于光标位置同步）。"""
+        m = self.cur_monitor()
+        return int(x) - int(m["x"]), int(y) - int(m["y"])
+
+    def set_monitor(self, i) -> bool:
+        """切换当前显示器：更新尺寸/输入映射并广播 screen 消息（所有控制器同步）。"""
+        try:
+            i = int(i)
+        except Exception:
+            return False
+        if i < 0 or i >= len(self.monitors):
+            return False
+        m = self.monitors[i]
+        if i == self.monitor_i:
+            # 仍回发一次当前状态，便于客户端同步
+            self.broadcast_json({"t": "screen", "w": self.w, "h": self.h,
+                                 "i": self.monitor_i, "monitors": self.monitors})
+            return True
+        self.monitor_i = i
+        self.set_screen(int(m["w"]), int(m["h"]))
+        log(f"切换显示器 #{i} {m.get('name', '')} {m['w']}x{m['h']} @{m['x']},{m['y']}")
+        return True
 
     # ---- 文件传输 ----
     def _init_files_dirs(self) -> List[Path]:
@@ -2763,6 +2975,8 @@ class Agent:
                 "cursor": "arrow",
                 "audio": (not IS_WIN) and bool(shutil.which("parec")),
                 "files": self.files_enabled,
+                "disp": self.monitor_i,
+                "monitors": self.monitors,
             })
             if self.last_cur_msg is not None:
                 cl.offer_text(self.last_cur_msg)
@@ -2822,22 +3036,26 @@ class Agent:
                 pass
         inp = self.inp
         if t == "m":
-            inp.move_to(int(msg["x"]), int(msg["y"]))
+            gx, gy = self.screen_to_global(int(msg["x"]), int(msg["y"]))
+            inp.move_to(gx, gy)
         elif t == "mm":
             inp.move_rel(int(msg["dx"]), int(msg["dy"]))
         elif t == "b":
             if "x" in msg and "y" in msg:
-                inp.move_to(int(msg["x"]), int(msg["y"]))
+                gx, gy = self.screen_to_global(int(msg["x"]), int(msg["y"]))
+                inp.move_to(gx, gy)
             inp.button(int(msg.get("btn", 1)), bool(msg.get("down")))
         elif t == "c":
             if "x" in msg and "y" in msg:
-                inp.move_to(int(msg["x"]), int(msg["y"]))
+                gx, gy = self.screen_to_global(int(msg["x"]), int(msg["y"]))
+                inp.move_to(gx, gy)
             b = int(msg.get("btn", 1))
             inp.button(b, True)
             inp.button(b, False)
         elif t == "s":
             if "x" in msg and "y" in msg:
-                inp.move_to(int(msg["x"]), int(msg["y"]))
+                gx, gy = self.screen_to_global(int(msg["x"]), int(msg["y"]))
+                inp.move_to(gx, gy)
             inp.scroll(int(msg.get("dy", 0)))
         elif t in ("kdown", "kup"):
             code = msg.get("code", "")
@@ -2914,12 +3132,10 @@ class Agent:
         elif t == "ping":
             cl.offer_text({"t": "pong", "ts": msg.get("ts")})
         elif t == "screen":
-            if IS_WIN:
-                try:
-                    self.stream.next_screen = int(msg.get("i", 0))
-                    self.request_resync()
-                except Exception as e:
-                    log("screen switch err", e)
+            try:
+                self.set_monitor(msg.get("i", 0))
+            except Exception as e:
+                log("screen switch err", e)
 
     def _win_keysym(self, msg: dict) -> Optional[str]:
         code = msg.get("code", "")
@@ -3062,7 +3278,8 @@ class Agent:
 
     def set_screen(self, w: int, h: int):
         self.w, self.h = w, h
-        self.broadcast_json({"t": "screen", "w": w, "h": h})
+        self.broadcast_json({"t": "screen", "w": w, "h": h,
+                             "i": self.monitor_i, "monitors": self.monitors})
         self.mark_all_resync()
         try:
             self.stream.wake.set()
@@ -3086,6 +3303,7 @@ class Agent:
                     await asyncio.sleep(0.1)
                     continue
                 x, y, cur = pc
+                x, y = self.global_to_screen(x, y)
                 shape_changed = False
                 if cur is not None:
                     serial, kind, _name = cur

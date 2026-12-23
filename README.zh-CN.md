@@ -6,6 +6,7 @@
 - 被控端：Linux X11（Xlib/XTEST）、Windows 10（ctypes SendInput）
 - 传输：基于 HTTP(S) 的 WebSocket；自带 token、可选 6 位确认码、自适应 JPEG/PNG 差分编码
 - 手机竖屏/横屏自适应，全屏模式可用
+- 多显示器：Linux X11（RandR）/ Windows 枚举显示器，工具栏切换，按显示器抓屏与输入/光标坐标映射
 
 English: [README.md](README.md)
 
@@ -58,7 +59,6 @@ python3 agent.py --files --files-dir ~/Downloads --files-dir ~/Documents --files
 
 - Linux 仅支持 X11（Xorg），暂不支持 Wayland
 - Windows 以 Win10 实测为准；UAC 提权窗口/锁屏可能无法抓取
-- 暂未提供多显示器切换 UI（Windows 内部支持选择屏幕，Linux 捕获整个 X 屏幕）
 - 无内置公网中继/账号云/自动更新；公网暴露必须套 TLS
 
 ## 文档
@@ -72,6 +72,7 @@ python3 agent.py --files --files-dir ~/Downloads --files-dir ~/Documents --files
 python3 -m py_compile agent.py
 python3 tests/test_security.py
 python3 tests/test_files.py
+python3 tests/test_display.py
 python3 tests/ws_test.py http://127.0.0.1:8797
 ```
 

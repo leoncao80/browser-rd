@@ -6,6 +6,13 @@ All notable changes to browser-rd are documented here. The project follows seman
 
 ### Added
 
+- Multi-display support (v0.2 roadmap item 2):
+  - Agent enumerates monitors on Linux X11 (RandR 1.5 `GetMonitors`, RandR 1.2 CRTC fallback, `xrandr --listmonitors` CLI) and Windows (`EnumDisplayMonitors`), reporting `disp` + `monitors` in `hello`.
+  - Capture classes (`XShmCapture`, `FfmpegCapture`, `WinCapture`) capture only the selected monitor region; the stream worker rebuilds capture on display switch.
+  - Input coordinates are translated from monitor-relative to virtual-desktop coordinates (XTEST on X11, normalized virtual-desktop `SendInput` on Windows); cursor `cur` messages are translated back to monitor-relative.
+  - Protocol/UI: `{"t":"screen","i":N}` works on all platforms, server broadcasts `{"t":"screen","w","h","i","monitors"}` with a full-frame resync; toolbar display selector appears when more than one monitor exists.
+  - Tests: `tests/test_display.py` covers enumeration fallback, monitor switch broadcast, input coordinate mapping and cursor translation.
+
 - File transfer (v0.2 roadmap item 1), opt-in via `--files` / `RD_FILES=1`:
   - Agent: `--files-dir DIR` (repeatable) / `RD_FILES_DIRS` allow-listed roots (default `~/rd-files`), `--files-max-mb` / `RD_FILES_MAX_MB` size limit (default 256 MiB).
   - HTTP API: `GET /api/files` (roots + directory listing), `POST /api/files/upload` (raw body, atomic `.rd-part-*` temp file, `409` unless `overwrite=1`), `GET /api/files/download` (streaming with `Content-Disposition` and single `Range` support).
