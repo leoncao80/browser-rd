@@ -11,6 +11,10 @@ param(
   [int]$Port = 8797,
   [switch]$Lan,
   [switch]$NoConfirm,
+  [switch]$Files,
+  [switch]$Audit,
+  [switch]$Ipv6,
+  [ValidateSet("auto","x11","wayland","win")][string]$Backend = "auto",
   [string]$Id = $env:COMPUTERNAME,
   [string]$Name = $env:COMPUTERNAME
 )
@@ -42,6 +46,10 @@ Write-Host "Token file: $tokenFile (use 'agent.py --print-url' to print a URL wi
 $agentArgs = "`"$Here\agent.py`" --port $Port --id `"$Id`" --name `"$Name`" --token-file `"$tokenFile`""
 if ($Lan) { $agentArgs += " --lan" }
 if ($NoConfirm) { $agentArgs += " --no-confirm" }
+if ($Files) { $agentArgs += " --files" }
+if ($Audit) { $agentArgs += " --audit" }
+if ($Ipv6) { $agentArgs += " --ipv6" }
+if ($Backend -ne "auto") { $agentArgs += " --backend $Backend" }
 
 $action = New-ScheduledTaskAction -Execute (Get-Command $py).Source -Argument $agentArgs -WorkingDirectory $Here
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME

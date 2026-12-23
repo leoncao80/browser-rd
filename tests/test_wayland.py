@@ -154,7 +154,7 @@ class WaylandTests(unittest.TestCase):
         self.assertEqual(rec[0][0], ["/usr/bin/dotool"])
         self.assertEqual(cmds, [
             "mouseto 10 20\n",
-            "mouseto 15 15\n",
+            "mousemove 5 -5\n",
             "buttondown left\n",
             "buttonup right\n",
             "wheel -4\n",
@@ -199,6 +199,20 @@ class WaylandTests(unittest.TestCase):
                          [("move", 3, 4), ("button", 1, True), ("tap", "Return")])
         self.assertEqual(inp.get_clip(), "fb-clip")
         self.assertEqual(inp.poll_cursor(), (1, 2, None))
+
+    def test_restore_token_helpers(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "sub" / "token"
+            self.assertEqual(agent_mod.load_wayland_restore_token(p), "")
+            self.assertFalse(agent_mod.save_wayland_restore_token("", p))
+            self.assertTrue(agent_mod.save_wayland_restore_token("tok-abc-123", p))
+            self.assertEqual(agent_mod.load_wayland_restore_token(p), "tok-abc-123")
+            if hasattr(os, "name") and os.name == "posix":
+                self.assertEqual(p.stat().st_mode & 0o777, 0o600)
+            with mock.patch.dict(os.environ, {"RD_WAYLAND_RESTORE_TOKEN": str(p)}):
+                self.assertEqual(agent_mod.wayland_restore_token_path(), p)
+                self.assertEqual(agent_mod.load_wayland_restore_token(), "tok-abc-123")
 
     def test_wayland_clipboard_wl(self):
         def which(c):

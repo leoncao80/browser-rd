@@ -20,5 +20,7 @@
   "tls_key": "",
   "device_tokens": {},
   "audit": false,
-  "audit_log": "~/.cache/rd-agent/audit.log"
+  "audit_log": "~/.cache/rd-agent/audit.log",
+  "audit_max_mb": 10,
+  "audit_keep": 5
 }

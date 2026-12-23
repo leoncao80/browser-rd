@@ -12,6 +12,8 @@ cd browser-rd
 ./deploy/install.sh                     # safe defaults: 127.0.0.1 + confirmation code on
 ./deploy/install.sh --lan               # also bind 0.0.0.0 (trusted LAN/Tailscale only)
 ./deploy/install.sh --dry-run --lan     # print the generated unit without installing
+./deploy/install.sh --files --files-dir ~/rd-files --audit   # optional file transfer + audit log
+./deploy/install.sh --help              # all flags (--backend, --ipv6, --device-token, ...)
 ```
 
 Dependencies: `python3 -m pip install -r requirements.txt` plus system tools `xclip`, `xdotool`, `ffmpeg` (and `python3-xlib` or pip `python-xlib`). Optional: `opencv-python-headless` for faster encoding, `pulseaudio-utils`/`pipewire-pulse` for audio capture (`parec`, `pactl`).
@@ -142,7 +144,7 @@ Or set `tls_cert`/`tls_key` in `config.json` (`RD_TLS_CERT`/`RD_TLS_KEY`). The a
 
 ## 8. Wayland
 
-On Wayland sessions the agent auto-detects the portal backend (`--backend wayland` to force). Requirements: `xdg-desktop-portal` + desktop backend, `gst-launch-1.0` with `gstreamer1.0-pipewire`, `python3-gi` (PyGObject), and `dotool` (recommended) or `ydotool` for input plus `wtype` / `wl-clipboard`. On first capture a portal permission dialog appears on the controlled desktop. See `docs/PACKAGING.md` for a systemd example.
+On Wayland sessions the agent auto-detects the portal backend (`--backend wayland` to force). Requirements: `xdg-desktop-portal` + desktop backend, `gst-launch-1.0` with `gstreamer1.0-pipewire`, `python3-gi` (PyGObject), and `dotool` (recommended) or `ydotool` for input plus `wtype` / `wl-clipboard`. On first capture a portal permission dialog appears on the controlled desktop; the resulting `restore_token` is saved to `~/.config/rd-agent/wayland-restore-token` (0600) to avoid re-approval on later starts. See `docs/PACKAGING.md` for a systemd example.
 
 ## 9. Environment variables
 
@@ -174,3 +176,4 @@ On Wayland sessions the agent auto-detects the portal backend (`--backend waylan
 | `RD_TLS_CERT` / `RD_TLS_KEY` | empty | Native TLS certificate/key paths |
 | `RD_DEVICE_TOKENS` | empty | Per-device tokens `label=tok,label2=tok2` |
 | `RD_AUDIT` / `RD_AUDIT_LOG` | `0` / `~/.cache/rd-agent/audit.log` | Opt-in JSONL audit log |
+| `RD_AUDIT_MAX_MB` / `RD_AUDIT_KEEP` | `10` / `5` | Audit log rotation threshold (MiB) and backup count (`0` disables rotation) |

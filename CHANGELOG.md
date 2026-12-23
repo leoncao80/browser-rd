@@ -2,6 +2,18 @@
 
 All notable changes to browser-rd are documented here. The project follows semantic versioning from `0.1.0`.
 
+## 0.4.0 — 2026-12-24
+
+### Added
+
+- Wayland polish:
+  - Portal `restore_token` persistence (`~/.config/rd-agent/wayland-restore-token`, 0600, override `RD_WAYLAND_RESTORE_TOKEN`) so the screen-share dialog is only needed once per token; stale tokens are detected, cleared, and retried without one.
+  - Relative pointer motion on Wayland now uses `dotool mousemove dx dy` / `ydotool mousemove dx dy` instead of an unanchored absolute position (fixes touchpad-mode pointer jumps).
+- Audit log rotation: `--audit-max-mb` (`RD_AUDIT_MAX_MB`, config `audit_max_mb`, default 10 MiB, `0` disables) and `--audit-keep` (`RD_AUDIT_KEEP`, config `audit_keep`, default 5 backups); rotated files are `audit.log.1` … `.N`, mode 0600.
+- CLI `--version` prints `browser-rd agent <version>`.
+- Installers: `deploy/install.sh` gains `--files`, `--files-dir DIR`, `--audit`, `--backend MODE`, `--ipv6`, `--device-token LABEL=TOKEN`; `deploy/windows/install.ps1` gains `-Files`, `-Audit`, `-Ipv6`, `-Backend`.
+- Tests: `tests/test_ops.py` (audit rotation/keep/disabled, `--version`, rotation config precedence); `tests/test_wayland.py` extended with restore-token helpers and relative-motion command assertions.
+
 ## 0.3.0 — 2026-12-24
 
 ### Added

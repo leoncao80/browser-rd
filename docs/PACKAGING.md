@@ -16,7 +16,7 @@ Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
 ExecStart=/usr/bin/python3 /path/to/browser-rd/agent.py --backend wayland
 ```
 
-Requirements for Wayland: `xdg-desktop-portal` + a backend (`xdg-desktop-portal-gnome` / `-kde` / `-wlr`), `gst-launch-1.0` + `gstreamer1.0-pipewire` (`gstreamer1.0-plugins-base`), and for input injection `dotool` (recommended) or `ydotool`; text input uses `wtype` when present; clipboard uses `wl-clipboard` (`wl-copy`/`wl-paste`). Without `dotool`/`ydotool`, input falls back to XWayland and only reaches X11 apps.
+Requirements for Wayland: `xdg-desktop-portal` + a backend (`xdg-desktop-portal-gnome` / `-kde` / `-wlr`), `gst-launch-1.0` + `gstreamer1.0-pipewire` (`gstreamer1.0-plugins-base`), and for input injection `dotool` (recommended) or `ydotool`; text input uses `wtype` when present; clipboard uses `wl-clipboard` (`wl-copy`/`wl-paste`). Without `dotool`/`ydotool`, input falls back to XWayland and only reaches X11 apps. The portal `restore_token` is persisted in `~/.config/rd-agent/wayland-restore-token` (0600) so you only approve the screen-share dialog once per token; delete the file to force re-approval.
 
 ## pip / pyproject
 
@@ -43,7 +43,9 @@ The compose file uses `network_mode: host` so the agent still binds `127.0.0.1:8
 
 ## Windows
 
-`deploy/windows/install.ps1` checks Python, installs dependencies, creates the token, and registers a logon scheduled task. All config/env flags from `docs/CONFIG.md` work the same way.
+`deploy/windows/install.ps1` checks Python, installs dependencies, creates the token, and registers a logon scheduled task (`-Lan`, `-NoConfirm`, `-Files`, `-Audit`, `-Ipv6`, `-Backend`). All config/env flags from `docs/CONFIG.md` work the same way.
+
+On Linux, `deploy/install.sh --help` shows the matching flags (`--files`, `--files-dir DIR`, `--audit`, `--ipv6`, `--backend`, `--device-token LABEL=TOKEN`).
 
 ## Native TLS (`--tls-cert` / `--tls-key`)
 
@@ -69,5 +71,5 @@ python3 agent.py --tls-cert ~/.config/rd-agent/tls/cert.pem \
 
 - **Reverse proxies / tunnels**: `deploy/nginx.example.conf`, `deploy/frpc.example.toml`, `deploy/Caddyfile.example`, Tailscale Serve (docs/SELF_HOSTING.md).
 - **Per-device tokens for automation**: `--device-token phone=<token>` (or `device_tokens` in config / `RD_DEVICE_TOKENS`) lets scripts and devices use distinct credentials; requests are attributed by label in the audit log. Use `Authorization: Bearer <device-token>` for API/automation; per-device tokens are never printed by `/api/info` or `/api/devices`.
-- **Audit log shipping**: `--audit` writes JSON Lines to `~/.cache/rd-agent/audit.log` (mode 0600) with events `start`, `auth_fail`, `ws_connect`, `ws_close`, `confirm_ok`, `confirm_denied`, `file_upload`, `file_download`, `clipboard_write`, `clipboard_write_denied`, `clipboard_read_denied`, `screen_select`. Each line has `ts`, `event`, `actor` (token label), `ip`, and event-specific fields (never tokens, clipboard text, or file contents). Ingest with Filebeat/Vector/Promtail, or add a systemd `ExecStartPost` / cron `cp` to your SIEM.
+- **Audit log shipping**: `--audit` writes JSON Lines to `~/.cache/rd-agent/audit.log` (mode 0600, rotated at `--audit-max-mb` with `--audit-keep` backups) with events `start`, `auth_fail`, `ws_connect`, `ws_close`, `confirm_ok`, `confirm_denied`, `file_upload`, `file_download`, `clipboard_write`, `clipboard_write_denied`, `clipboard_read_denied`, `screen_select`. Each line has `ts`, `event`, `actor` (token label), `ip`, and event-specific fields (never tokens, clipboard text, or file contents). Ingest with Filebeat/Vector/Promtail, or add a systemd `ExecStartPost` / cron `cp` to your SIEM.
 - **HTTP API**: `/api/ping`, `/api/info`, `/api/devices`, `/api/files*` with Bearer tokens (see `docs/PROTOCOL.md`) — easy to script from Home Assistant, n8n, monitoring checks, etc.

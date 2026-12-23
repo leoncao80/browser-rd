@@ -13,6 +13,12 @@ usage() {
   --no-lan       只监听 127.0.0.1（默认）
   --confirm      连接需屏上 6 位确认码（默认开启）
   --no-confirm   关闭确认码（仅 token 鉴权，不推荐）
+  --files        开启文件传输（白名单目录默认 ~/rd-files）
+  --files-dir D  指定文件传输白名单目录（可重复，隐含 --files）
+  --audit        开启本地 JSONL 审计日志（~/.cache/rd-agent/audit.log）
+  --backend M    抓屏/输入后端：auto|x11|wayland（默认 auto）
+  --ipv6         监听 IPv6（::）
+  --device-token LABEL=TOKEN  配置每设备独立 token（可重复）
   --dry-run      只打印将生成的 systemd unit，不写文件、不安装
   -h, --help     显示帮助
 USAGE
@@ -24,12 +30,33 @@ NAME=""
 LAN=0
 CONFIRM=1
 DRY=0
+FILES=0
+FILES_DIRS=""
+AUDIT=0
+BACKEND=""
+IPV6=0
+DEVICE_TOKENS=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --lan) LAN=1 ;;
     --no-lan) LAN=0 ;;
     --confirm) CONFIRM=1 ;;
     --no-confirm) CONFIRM=0 ;;
+    --files) FILES=1 ;;
+    --files-dir)
+      [ $# -ge 2 ] || { echo "--files-dir 需要目录参数" >&2; exit 2; }
+      FILES=1
+      if [ -z "$FILES_DIRS" ]; then FILES_DIRS="$2"; else FILES_DIRS="$FILES_DIRS:$2"; fi
+      shift ;;
+    --audit) AUDIT=1 ;;
+    --backend)
+      [ $# -ge 2 ] || { echo "--backend 需要参数（auto|x11|wayland）" >&2; exit 2; }
+      BACKEND="$2"; shift ;;
+    --ipv6) IPV6=1 ;;
+    --device-token)
+      [ $# -ge 2 ] || { echo "--device-token 需要 LABEL=TOKEN 参数" >&2; exit 2; }
+      if [ -z "$DEVICE_TOKENS" ]; then DEVICE_TOKENS="$2"; else DEVICE_TOKENS="$DEVICE_TOKENS,$2"; fi
+      shift ;;
     --dry-run) DRY=1 ;;
     -h|--help) usage; exit 0 ;;
     --*) echo "未知选项: $1" >&2; usage >&2; exit 2 ;;
@@ -45,6 +72,19 @@ ID="${ID:-$(hostname)}"
 NAME="${NAME:-$(hostname)}"
 
 unit() {
+  EXTRA=""
+  if [ "$FILES" = "1" ]; then EXTRA="${EXTRA}Environment=RD_FILES=1
+"; fi
+  if [ -n "$FILES_DIRS" ]; then EXTRA="${EXTRA}Environment=RD_FILES_DIRS=$FILES_DIRS
+"; fi
+  if [ "$AUDIT" = "1" ]; then EXTRA="${EXTRA}Environment=RD_AUDIT=1
+"; fi
+  if [ -n "$BACKEND" ]; then EXTRA="${EXTRA}Environment=RD_BACKEND=$BACKEND
+"; fi
+  if [ "$IPV6" = "1" ]; then EXTRA="${EXTRA}Environment=RD_IPV6=1
+"; fi
+  if [ -n "$DEVICE_TOKENS" ]; then EXTRA="${EXTRA}Environment=RD_DEVICE_TOKENS=$DEVICE_TOKENS
+"; fi
   cat <<UNIT
 [Unit]
 Description=browser-rd agent（8797 · $NAME）
@@ -59,7 +99,7 @@ Environment=RD_CONFIRM=$CONFIRM
 Environment=RD_LAN=$LAN
 Environment=RD_ID=$ID
 Environment=RD_NAME=$NAME
-WorkingDirectory=$HERE
+${EXTRA}WorkingDirectory=$HERE
 # 开机时本服务可能早于 Xorg/GNOME 就绪：先等 :0 套接字出现（最多 90s，agent 本身也有自动重连兜底）
 ExecStartPre=/bin/sh -c 'for i in \$(seq 1 90); do [ -e /tmp/.X11-unix/X0 ] && [ -f "\$HOME/.Xauthority" ] && exit 0; sleep 1; done; exit 0'
 ExecStart=/usr/bin/python3 $HERE/agent.py

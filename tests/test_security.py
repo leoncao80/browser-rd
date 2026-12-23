@@ -241,7 +241,7 @@ class SecurityTests(unittest.IsolatedAsyncioTestCase):
 
     # ---- 版本号统一 ----
     async def test_version_unified(self):
-        self.assertEqual(agent_mod.VERSION, "0.3.0")
+        self.assertEqual(agent_mod.VERSION, "0.4.0")
 
 
 if __name__ == "__main__":

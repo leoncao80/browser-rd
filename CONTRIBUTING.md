@@ -18,11 +18,12 @@ python3 tests/test_display.py
 python3 tests/test_config.py
 python3 tests/test_wayland.py
 python3 tests/test_access.py
+python3 tests/test_ops.py
 # live smoke test against a running agent (token from ~/.config/rd-agent/token or RD_TOKEN):
 python3 tests/ws_test.py http://127.0.0.1:8797
 ```
 
-`tests/test_security.py`, `tests/test_files.py`, `tests/test_display.py`, `tests/test_config.py`, `tests/test_wayland.py`, and `tests/test_access.py` do not need a display, X11, or Wayland; they use dummy input backends.
+`tests/test_security.py`, `tests/test_files.py`, `tests/test_display.py`, `tests/test_config.py`, `tests/test_wayland.py`, `tests/test_access.py`, and `tests/test_ops.py` do not need a display, X11, or Wayland; they use dummy input backends.
 
 ## Code style and scope
 

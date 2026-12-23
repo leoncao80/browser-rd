@@ -23,7 +23,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
       - name: Compile
-        run: python -m py_compile agent.py tests/ws_test.py tests/test_security.py tests/test_files.py tests/test_display.py tests/test_config.py tests/test_wayland.py tests/test_access.py tests/throttle_proxy.py
+        run: python -m py_compile agent.py tests/ws_test.py tests/test_security.py tests/test_files.py tests/test_display.py tests/test_config.py tests/test_wayland.py tests/test_access.py tests/test_ops.py tests/throttle_proxy.py
       - name: Security and protocol unit tests
         run: |
           python tests/test_security.py
@@ -32,6 +32,7 @@ jobs:
           python tests/test_config.py
           python tests/test_wayland.py
           python tests/test_access.py
+          python tests/test_ops.py
 
   smoke-linux:
     name: Live smoke test (Xvfb)

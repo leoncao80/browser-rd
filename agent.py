@@ -43,7 +43,7 @@ if not (HERE / "static").exists():
     if (_pkg_share / "static").exists():
         HERE = _pkg_share
 STATIC = HERE / "static"
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 IS_WIN = sys.platform == "win32"
 
 try:
@@ -841,6 +841,39 @@ def build_pipewire_pipeline(node_id: int, fd: Optional[int], fps: int,
             "!", "fdsink", "fd=1"]
 
 
+def wayland_restore_token_path() -> Path:
+    return Path(os.environ.get("RD_WAYLAND_RESTORE_TOKEN") or
+                (Path.home() / ".config" / "rd-agent" / "wayland-restore-token")).expanduser()
+
+
+def load_wayland_restore_token(path: Optional[Path] = None) -> str:
+    p = path or wayland_restore_token_path()
+    try:
+        if p.exists():
+            return p.read_text(encoding="utf-8").strip()[:4096]
+    except Exception:
+        pass
+    return ""
+
+
+def save_wayland_restore_token(token: str, path: Optional[Path] = None) -> bool:
+    if not token:
+        return False
+    p = path or wayland_restore_token_path()
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_name(p.name + f".tmp{os.getpid()}")
+        tmp.write_text(str(token)[:4096] + "\n", encoding="utf-8")
+        try:
+            os.chmod(tmp, 0o600)
+        except Exception:
+            pass
+        os.replace(tmp, p)
+        return True
+    except Exception:
+        return False
+
+
 class PortalCapture(CaptureBase):
     """Wayland 抓屏：xdg-desktop-portal ScreenCast + PipeWire（GStreamer pipewiresrc）。
 
@@ -936,20 +969,43 @@ class PortalCapture(CaptureBase):
             raise RuntimeError("ScreenCast 未返回 session_handle")
         self.session_handle = session
 
-        request(f"{SCREENCAST_IFACE}.SelectSources", (
-            "(oa{sv})",
-            lambda tok: (session, {
-                "handle_token": GLib.Variant("s", tok),
+        restore = load_wayland_restore_token()
+
+        def select_sources(rt: str):
+            opts = {
+                "handle_token": GLib.Variant("s", ""),
                 "types": GLib.Variant("u", 1),        # 1 = MONITOR
                 "multiple": GLib.Variant("b", False),
                 "cursor_mode": GLib.Variant("u", 2),  # 2 = embedded
-            }),
-        ), timeout=60)
+            }
+            if rt:
+                opts["restore_token"] = GLib.Variant("s", rt)
+            return request(f"{SCREENCAST_IFACE}.SelectSources", (
+                "(oa{sv})",
+                lambda tok: (session, {**opts,
+                                      "handle_token": GLib.Variant("s", tok)}),
+            ), timeout=60)
+
+        try:
+            select_sources(restore)
+        except Exception as e:
+            if not restore:
+                raise
+            log("Wayland restore_token 已失效，重新请求屏幕授权：", e)
+            try:
+                wayland_restore_token_path().unlink(missing_ok=True)
+            except Exception:
+                pass
+            select_sources("")
 
         res = request(f"{SCREENCAST_IFACE}.Start", (
             "(osa{sv})",
             lambda tok: (session, "", {"handle_token": GLib.Variant("s", tok)}),
         ), timeout=120)
+        rt = res.get("restore_token")
+        if isinstance(rt, str) and rt:
+            if save_wayland_restore_token(rt):
+                log("已保存 Wayland restore token（下次启动免重复授权）")
         node, sw, sh = parse_portal_streams(res.get("streams"))
         if not node:
             raise RuntimeError("ScreenCast 未返回屏幕流（用户取消或 portal 不可用）")
@@ -1865,10 +1921,16 @@ class WaylandInput:
             self._move(x, y)
 
     def move_rel(self, dx: int, dy: int):
+        dx, dy = int(dx), int(dy)
         with self.lock:
             if self.fallback is not None:
                 return self.fallback.move_rel(dx, dy)
-            self._move(self.x + int(dx), self.y + int(dy))
+            self.x += dx
+            self.y += dy
+            if self.dotool:
+                self._dotool(f"mousemove {dx} {dy}")
+            elif self.ydotool:
+                self._run([self.ydotool, "mousemove", str(dx), str(dy)])
 
     def button(self, btn: int, down: bool):
         try:
@@ -2740,6 +2802,16 @@ class Agent:
         self.audit_enabled = bool(getattr(args, "audit", False))
         self.audit_path = Path(getattr(args, "audit_log", None) or
                                (Path.home() / ".cache" / "rd-agent" / "audit.log")).expanduser()
+        try:
+            self.audit_max_bytes = max(0, int(float(getattr(args, "audit_max_mb", 10) or 0) * 1024 * 1024)) \
+                if getattr(args, "audit_max_mb", None) is not None else 10 * 1024 * 1024
+        except Exception:
+            self.audit_max_bytes = 10 * 1024 * 1024
+        try:
+            self.audit_keep = max(0, int(getattr(args, "audit_keep", 5))) \
+                if getattr(args, "audit_keep", None) is not None else 5
+        except Exception:
+            self.audit_keep = 5
         self.audit_lock = threading.Lock()
         self.allowed_origins = {
             o.strip().rstrip("/") for o in os.environ.get("RD_ALLOWED_ORIGINS", "").split(",")
@@ -2812,6 +2884,7 @@ class Agent:
         try:
             with self.audit_lock:
                 self.audit_path.parent.mkdir(parents=True, exist_ok=True)
+                self._rotate_audit_if_needed(len(line.encode("utf-8")))
                 new = not self.audit_path.exists()
                 with open(self.audit_path, "a", encoding="utf-8") as f:
                     f.write(line)
@@ -2820,6 +2893,37 @@ class Agent:
                         os.chmod(self.audit_path, 0o600)
                     except Exception:
                         pass
+        except Exception:
+            pass
+
+    def _rotate_audit_if_needed(self, add_bytes: int):
+        """审计日志超限时轮转：audit.log → .1 → .2 ...，最多保留 audit_keep 份。"""
+        max_b = int(getattr(self, "audit_max_bytes", 0) or 0)
+        if max_b <= 0:
+            return
+        try:
+            cur = self.audit_path.stat().st_size if self.audit_path.exists() else 0
+        except Exception:
+            cur = 0
+        if cur <= 0 or cur + add_bytes <= max_b:
+            return
+        keep = max(0, int(getattr(self, "audit_keep", 5) or 0))
+        if keep <= 0:
+            try:
+                self.audit_path.unlink(missing_ok=True)
+            except Exception:
+                pass
+            return
+        for i in range(keep - 1, 0, -1):
+            src = self.audit_path.with_name(self.audit_path.name + f".{i}")
+            dst = self.audit_path.with_name(self.audit_path.name + f".{i + 1}")
+            if src.exists():
+                try:
+                    os.replace(src, dst)
+                except Exception:
+                    pass
+        try:
+            os.replace(self.audit_path, self.audit_path.with_name(self.audit_path.name + ".1"))
         except Exception:
             pass
 
@@ -4063,6 +4167,7 @@ button{margin-top:12px;width:100%;padding:10px;border:0;border-radius:8px;backgr
 
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description="browser-rd · 被控端 agent")
+    p.add_argument("--version", action="version", version=f"browser-rd agent {VERSION}")
     p.add_argument("--config", default=None,
                    help="配置文件路径（默认 ~/.config/rd-agent/config.json；优先级 CLI > 环境变量 > config.json）")
     p.add_argument("--port", type=int, default=None)
@@ -4104,6 +4209,10 @@ def parse_args(argv=None):
                    help="开启本地 JSONL 审计日志（默认关闭；也可用 RD_AUDIT=1）")
     p.add_argument("--audit-log", default=None, metavar="PATH",
                    help="审计日志路径（默认 ~/.cache/rd-agent/audit.log；也可用 RD_AUDIT_LOG）")
+    p.add_argument("--audit-max-mb", type=float, default=None,
+                   help="单个审计日志大小上限 MB，超过后轮转（默认 10；0 关闭轮转；也可用 RD_AUDIT_MAX_MB）")
+    p.add_argument("--audit-keep", type=int, default=None,
+                   help="审计日志轮转保留份数（默认 5；也可用 RD_AUDIT_KEEP）")
     p.add_argument("--print-url", action="store_true",
                    help="只打印含 token 的访问链接并退出（不写日志/journal）")
     return p.parse_args(argv)
@@ -4264,6 +4373,8 @@ def resolve_config(args) -> argparse.Namespace:
     args.audit = pick("audit", "RD_AUDIT", "audit", False, "bool")
     args.audit_log = pick("audit_log", "RD_AUDIT_LOG", "audit_log",
                           str(Path.home() / ".cache" / "rd-agent" / "audit.log"))
+    args.audit_max_mb = pick("audit_max_mb", "RD_AUDIT_MAX_MB", "audit_max_mb", 10.0, "float")
+    args.audit_keep = pick("audit_keep", "RD_AUDIT_KEEP", "audit_keep", 5, "int")
     args.config = str(cfg_path)
     args._config_loaded = bool(cfg)
     return args
