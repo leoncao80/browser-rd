@@ -2,6 +2,18 @@
 
 All notable changes to browser-rd are documented here. The project follows semantic versioning from `0.1.0`.
 
+## Unreleased
+
+### Added
+
+- File transfer (v0.2 roadmap item 1), opt-in via `--files` / `RD_FILES=1`:
+  - Agent: `--files-dir DIR` (repeatable) / `RD_FILES_DIRS` allow-listed roots (default `~/rd-files`), `--files-max-mb` / `RD_FILES_MAX_MB` size limit (default 256 MiB).
+  - HTTP API: `GET /api/files` (roots + directory listing), `POST /api/files/upload` (raw body, atomic `.rd-part-*` temp file, `409` unless `overwrite=1`), `GET /api/files/download` (streaming with `Content-Disposition` and single `Range` support).
+  - Path safety: absolute paths, `..`, symlink escapes, and drive prefixes rejected via `realpath` + allow-list containment; upload filenames sanitized to a bare basename.
+  - Browser client: 「文件」panel with root selector, directory navigation, download links, multi-file upload with progress bar and overwrite confirmation; button only shown when the agent advertises `files` in `hello`.
+  - Tests: `tests/test_files.py` covers auth, opt-in 403, listing/download/range, traversal and symlink escape, upload round-trip/sanitization, size limit and overwrite.
+- Docs: file transfer endpoints and rules in `docs/PROTOCOL.md`; roadmap and README updates.
+
 ## 0.1.0 — 2026-12-24
 
 First public release.

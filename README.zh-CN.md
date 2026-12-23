@@ -28,10 +28,23 @@ python3 agent.py --print-url  # 打印含 token 的访问链接（不写日志�
 
 部署模板与 TLS 配置见 [docs/SELF_HOSTING.md](docs/SELF_HOSTING.md)。
 
+### 文件传输（需显式开启）
+
+文件传输**默认关闭**，需要显式开启并限定白名单目录：
+
+```bash
+python3 agent.py --files --files-dir ~/rd-files            # 单个目录（默认 ~/rd-files）
+python3 agent.py --files --files-dir ~/Downloads --files-dir ~/Documents --files-max-mb 512
+# 或环境变量：RD_FILES=1 RD_FILES_DIRS="$HOME/Downloads:$HOME/Documents" RD_FILES_MAX_MB=512 python3 agent.py
+```
+
+开启后控制端工具栏会出现「文件」按钮：可浏览白名单目录、下载文件、上传文件（带进度条与覆盖确认）。默认单文件上传上限 256 MiB；文件名会清洗，拒绝目录穿越与符号链接逃逸，上传先写临时文件再原子替换。
+
 ## 安全默认值
 
 - 默认只绑 `127.0.0.1:8797`；`--lan`（`RD_LAN=1`）开放 0.0.0.0，HTTP 明文仅限可信局域网/Tailscale
 - 连接确认码默认开（`RD_CONFIRM=1`）；`--no-confirm` 可关（不推荐）
+- 文件传输默认关（`--files` 开启），仅限 `--files-dir` 白名单目录，并有单文件大小上限
 - token 常量时间比较、失败限速、WS 消息上限 1 MiB
 - WS 握手校验同源 Origin（或 `RD_ALLOWED_ORIGINS`）；`?token=` 只用于首次页面访问，WS 只用 HttpOnly 派生会话 cookie 或 `Authorization: Bearer`
 - Cookie 不保存原始 token，HTTPS 反代下自动加 `Secure`
@@ -46,7 +59,6 @@ python3 agent.py --print-url  # 打印含 token 的访问链接（不写日志�
 - Linux 仅支持 X11（Xorg），暂不支持 Wayland
 - Windows 以 Win10 实测为准；UAC 提权窗口/锁屏可能无法抓取
 - 暂未提供多显示器切换 UI（Windows 内部支持选择屏幕，Linux 捕获整个 X 屏幕）
-- 暂无文件传输（已列为优先于 Wayland 的下一功能）
 - 无内置公网中继/账号云/自动更新；公网暴露必须套 TLS
 
 ## 文档
@@ -59,6 +71,7 @@ python3 agent.py --print-url  # 打印含 token 的访问链接（不写日志�
 ```bash
 python3 -m py_compile agent.py
 python3 tests/test_security.py
+python3 tests/test_files.py
 python3 tests/ws_test.py http://127.0.0.1:8797
 ```
 

@@ -40,10 +40,23 @@ cd browser-rd
 
 See [docs/SELF_HOSTING.md](docs/SELF_HOSTING.md) for LAN, Tailscale, and public HTTPS (nginx + frp) recipes.
 
+### File transfer (opt-in)
+
+File transfer is **off by default**. Enable it explicitly and restrict it to allow-listed directories:
+
+```bash
+python3 agent.py --files --files-dir ~/rd-files            # single root (default ~/rd-files)
+python3 agent.py --files --files-dir ~/Downloads --files-dir ~/Documents --files-max-mb 512
+# or: RD_FILES=1 RD_FILES_DIRS="$HOME/Downloads:$HOME/Documents" RD_FILES_MAX_MB=512 python3 agent.py
+```
+
+When enabled, a 「文件」/ Files button appears in the client toolbar for browsing the allowed roots, downloading files, and uploading files (with progress and overwrite confirmation). Size limit defaults to 256 MiB per upload; filenames are sanitized, directory traversal and symlink escapes are rejected, and uploads are written atomically.
+
 ## Security defaults
 
 - Binds `127.0.0.1:8797` by default. Use `--lan` (`RD_LAN=1`) only on a trusted LAN/Tailscale network; HTTP is **not encrypted**.
 - Connection confirmation code is **on by default** (`RD_CONFIRM=1`). Disable only on a trusted network with `--no-confirm`.
+- File transfer is **off by default** (`--files` to enable) and limited to `--files-dir` allow-listed roots with a per-file size cap.
 - Tokens are compared in constant time; login failures are rate-limited per IP; WS messages are capped at 1 MiB.
 - WebSocket handshakes require a same-origin `Origin` header (or one listed in `RD_ALLOWED_ORIGINS`). `?token=` is only accepted for the initial page request; WebSocket auth uses an HttpOnly derived session cookie or `Authorization: Bearer`.
 - The session cookie is derived from a per-process secret, not the raw token, and gains `Secure` behind an HTTPS reverse proxy (`X-Forwarded-Proto: https`).
@@ -63,6 +76,7 @@ Automatic two-way clipboard sync uses `navigator.clipboard`, which browsers only
 - Mobile UX: touchpad and direct-touch modes, pinch zoom/pan, floating draggable scroll wheel strip, soft keyboard with IME composition, on-screen modifier keys
 - Audio (Linux): PulseAudio/PipeWire monitor capture streamed as WebSocket binary type 3 (PCM s16le)
 - Clipboard linkage: remote changes pushed to controllers; controlled host polling pushes changes back; clipboard fallbacks for HTTP contexts
+- Optional file transfer (opt-in `--files`): allow-listed directories, browser upload/download with progress, size limits, filename sanitization, atomic writes, HTTP Range downloads
 - Optional audio, TOTP-free 6-digit confirmation code shown as desktop notification
 
 ## Limitations (v0.1)
@@ -70,7 +84,6 @@ Automatic two-way clipboard sync uses `navigator.clipboard`, which browsers only
 - **Linux only supports X11** (Xorg). Wayland is not supported yet.
 - Windows 10 is the tested Windows target; UAC-elevated windows may capture as black, and post-login/lock screen requires a dedicated interaction evaluation.
 - Single display capture UI: Windows capture selects a monitor internally but there is no UI to switch displays yet; Linux X11 captures the full X screen.
-- No file transfer yet (planned, priority ahead of Wayland).
 - No built-in public relay/account service, no auto-update.
 - Plain HTTP is unencrypted: only use it on LAN/Tailscale, or put TLS in front for public exposure.
 
@@ -89,6 +102,7 @@ Automatic two-way clipboard sync uses `navigator.clipboard`, which browsers only
 ```bash
 python3 -m py_compile agent.py
 python3 tests/test_security.py        # HTTP/WS auth, Origin, cookie, limits (no X11 needed)
+python3 tests/test_files.py           # file transfer: allow-list, traversal, upload/download (no X11 needed)
 python3 tests/ws_test.py http://127.0.0.1:8797   # live smoke test (needs a running agent + token)
 ```
 

@@ -12,6 +12,10 @@ Environment=DISPLAY=:0
 Environment=XAUTHORITY=%h/.Xauthority
 Environment=RD_CONFIRM=1
 Environment=RD_LAN=0
+# 文件传输默认关闭；需要时取消注释并配置白名单目录：
+# Environment=RD_FILES=1
+# Environment=RD_FILES_DIRS=%h/rd-files
+# Environment=RD_FILES_MAX_MB=256
 # WorkingDirectory=/path/to/browser-rd
 ExecStartPre=/bin/sh -c 'for i in $(seq 1 90); do [ -e /tmp/.X11-unix/X0 ] && [ -f "$HOME/.Xauthority" ] && exit 0; sleep 1; done; exit 0'
 ExecStart=/usr/bin/python3 /path/to/browser-rd/agent.py

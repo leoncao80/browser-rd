@@ -11,6 +11,9 @@ All client/agent communication uses HTTP for pages and APIs and a single WebSock
 | GET | `/api/ping` | none | Minimal liveness: `{"ok": true, "ver": "0.1.0"}` |
 | GET | `/api/info` | required | Host details: name, id, resolution, lan, port, token, confirm, version |
 | GET | `/api/devices` | required | Enriched device list with per-endpoint online probe |
+| GET | `/api/files` | required | List allowed file roots and a directory (`root`, `path`); 403 unless `--files` is enabled |
+| POST | `/api/files/upload` | required | Upload raw request body as a file (`root`, `dir`, `name`, optional `overwrite=1`) |
+| GET | `/api/files/download` | required | Download a file (`root`, `path`); supports a single `Range: bytes=` request |
 | GET | `/ws` (Upgrade: websocket) | required | Control stream (see §3) |
 | GET | `/<name>.(js\|css\|png\|svg\|ico)` | required | Static whitelist files from `static/` |
 
@@ -50,7 +53,7 @@ Cookie: rd_token=<session>            # or Authorization: Bearer <token>
 
 | Type | Fields | Meaning |
 |---|---|---|
-| `hello` | `name, w, h, fps, ver, input, confirm, cursor, audio` | Authenticated; `input` is `x11` or `win`; `audio` indicates support |
+| `hello` | `name, w, h, fps, ver, input, confirm, cursor, audio, files` | Authenticated; `input` is `x11` or `win`; `audio`/`files` indicate support |
 | `screen` | `w, h` | Remote resolution changed |
 | `cur` | `x, y, vis, cs` | Cursor position and CSS cursor kind (`default`, `pointer`, `text`, `move`, `ew-resize`, ...) |
 | `clip` | `text, src` | Clipboard text changed (`src` is `"remote"`) |
@@ -116,3 +119,47 @@ The client draws rectangles in order onto its unscaled back buffer, then scales 
 | `confirm` | `code` | Answer a pending confirmation prompt |
 
 Cursor kinds follow CSS `cursor` keywords; `cs` is one of `default`, `pointer`, `text`, `crosshair`, `wait`, `progress`, `move`, `grab`, `grabbing`, `not-allowed`, `help`, `zoom-in`, `zoom-out`, `context-menu`, `copy`, `alias`, `cell`, `vertical-text`, `all-scroll`, and resize variants (`n-resize`, `sw-resize`, `ew-resize`, `ns-resize`, `nwse-resize`, etc.).
+
+## 5. File transfer API
+
+Disabled by default. The agent must be started with `--files`; only directories passed via `--files-dir` (repeatable) or `RD_FILES_DIRS` (path-separator separated) are accessible. The default root when enabled is `~/rd-files`. All endpoints require normal auth (cookie/Bearer, rate-limited); `POST /api/files/upload` also rejects a foreign or mismatched `Origin` when the header is present.
+
+### Path rules
+
+- `root` is the zero-based index of an allowed root (default `0`). `path`/`dir` are relative to that root, using `/`.
+- Absolute paths, `..` segments, NUL bytes, and Windows drive prefixes are rejected with `400`.
+- Symlinks are resolved with `realpath` and rejected if they escape the allowed root.
+- Upload filenames are sanitized to a bare basename (directory parts stripped, control characters removed, leading dots removed, max 200 chars).
+- Uploads are written to a `.rd-part-*` temporary file in the target directory and atomically renamed on completion; partial files are removed on error.
+
+### `GET /api/files?root=<i>&path=<rel>`
+
+Returns:
+
+```json
+{
+  "ok": true, "enabled": true, "max_bytes": 268435456,
+  "roots": [{"i": 0, "name": "rd-files", "path": "/home/user/rd-files"}],
+  "root": 0, "path": "sub/dir",
+  "entries": [
+    {"name": "sub", "dir": true, "size": 0, "mtime": 1735000000},
+    {"name": "note.txt", "dir": false, "size": 1234, "mtime": 1735000000}
+  ]
+}
+```
+
+Entries are sorted with directories first. `mtime` is Unix seconds. `root` defaults to `0` and can be omitted when using the first allowed directory.
+
+### `POST /api/files/upload?root=<i>&dir=<rel>&name=<filename>[&overwrite=1]`
+
+- Request body is the raw file bytes; `Content-Length` is required (`411` if missing).
+- Default limit is 256 MiB (`--files-max-mb N` or `RD_FILES_MAX_MB`); a larger `Content-Length` returns `413` and the body is not written.
+- Existing target without `overwrite=1` returns `409`; the client may retry with `overwrite=1`.
+- Success: `{"ok": true, "name": "...", "size": N, "path": "..."}`.
+- Non-`POST` requests return `405`.
+
+### `GET /api/files/download?root=<i>&path=<rel>`
+
+- Response is `application/octet-stream` with `Content-Disposition: attachment` (ASCII fallback plus `filename*=UTF-8''...`) and `Accept-Ranges: bytes`.
+- A single `Range: bytes=start-end` / `bytes=-suffix` yields `206 Partial Content` with `Content-Range`; unsatisfiable ranges yield `416`.
+- If `--files` is disabled the endpoint returns `403` JSON; with auth missing it returns the normal `401` login page.

@@ -97,6 +97,9 @@ LOG_FILE = Path(
     os.environ.get("RD_LOG") or (Path.home() / ".cache" / "rd-agent" / "agent.log")
 )
 MAX_WS_MSG = 1 << 20
+FILES_MAX_BYTES_DEFAULT = int(float(os.environ.get("RD_FILES_MAX_MB", "256")) * 1024 * 1024)
+FILES_CHUNK = 64 * 1024
+FILES_UPLOAD_PREFIX = ".rd-part-"
 
 
 def log(*a):
@@ -2051,6 +2054,16 @@ class Agent:
             if o.strip()
         }
         self.devices_file = Path(args.devices).expanduser()
+        # 文件传输：默认关闭，--files 显式开启；仅限白名单目录（realpath 校验，防符号链接逃逸）
+        max_mb = getattr(args, "files_max_mb", None)
+        if max_mb:
+            self.files_max_bytes = max(1, int(float(max_mb) * 1024 * 1024))
+        else:
+            self.files_max_bytes = FILES_MAX_BYTES_DEFAULT
+        self.files_dirs: List[Path] = []
+        if bool(getattr(args, "files", False)):
+            self.files_dirs = self._init_files_dirs()
+        self.files_enabled: bool = bool(self.files_dirs)
         self.clients: Dict[int, Client] = {}
         self.next_cid = 1
         self.w = self.h = 0
@@ -2098,6 +2111,305 @@ class Agent:
         except Exception as e:
             log("读 token 失败，使用临时 token：", e)
             return secrets.token_urlsafe(24)
+
+    # ---- 文件传输 ----
+    def _init_files_dirs(self) -> List[Path]:
+        raw: List[str] = []
+        fa = getattr(self.args, "files_dir", None)
+        if isinstance(fa, str):
+            raw.extend([fa] if fa.strip() else [])
+        elif isinstance(fa, (list, tuple)):
+            raw.extend([str(x) for x in fa if str(x).strip()])
+        if not raw:
+            env = os.environ.get("RD_FILES_DIRS", "")
+            raw.extend([p for p in env.split(os.pathsep) if p.strip()])
+        if not raw:
+            raw = [str(Path.home() / "rd-files")]
+        out: List[Path] = []
+        for r in raw:
+            try:
+                p = Path(r).expanduser()
+                p.mkdir(parents=True, exist_ok=True)
+                rp = Path(os.path.realpath(p))
+                if rp.is_dir() and rp not in out:
+                    out.append(rp)
+            except Exception as e:
+                log("文件目录不可用：", r, repr(e))
+        if out:
+            log("文件传输已开启，允许目录：" + ", ".join(str(d) for d in out))
+        return out
+
+    def resolve_file_path(self, root_i: int, rel: str) -> Optional[Path]:
+        """把 (root 索引, 相对路径) 解析成白名单目录内的真实路径；越界/非法返回 None。"""
+        if not self.files_enabled or root_i < 0 or root_i >= len(self.files_dirs):
+            return None
+        root = self.files_dirs[root_i]
+        rel = (rel or "").strip()
+        if "\x00" in rel:
+            return None
+        rel = rel.replace("\\", "/")
+        if rel.startswith("/") or re.match(r"^[A-Za-z]:", rel):
+            return None
+        parts = [p for p in rel.split("/") if p not in ("", ".")]
+        if any(p == ".." for p in parts):
+            return None
+        cand = root.joinpath(*parts)
+        try:
+            real = Path(os.path.realpath(cand))
+            real.relative_to(root)
+        except Exception:
+            return None
+        return real
+
+    @staticmethod
+    def sanitize_filename(name: str) -> str:
+        """上传文件名清洗：去目录、控制字符、首尾点/空格，长度受限。"""
+        n = (name or "").replace("\\", "/").split("/")[-1]
+        n = re.sub(r"[\x00-\x1f\x7f]", "", n).strip()
+        n = n.lstrip(".").strip()
+        if not n:
+            return ""
+        if len(n) > 200:
+            stem, ext = os.path.splitext(n)
+            ext = ext[:32]
+            n = stem[: 200 - len(ext)] + ext
+        return n
+
+    def files_rel(self, root_i: int, target: Path) -> str:
+        try:
+            rel = target.relative_to(self.files_dirs[root_i]).as_posix()
+            return "" if rel == "." else rel
+        except Exception:
+            return ""
+
+    async def send_json_status(self, writer, code: int, reason: str, obj: dict,
+                               cookie: str = ""):
+        body = json.dumps(obj, ensure_ascii=False).encode()
+        await self.send_http(writer, code, reason, body, ctype="application/json",
+                             cookie=cookie)
+
+    async def api_files_list(self, writer, qs, cookie: str):
+        if not self.files_enabled:
+            await self.send_json_status(writer, 403, "Forbidden",
+                                        {"ok": False, "err": "files disabled"}, cookie)
+            return
+        try:
+            root_i = int((qs.get("root") or ["0"])[0])
+        except Exception:
+            root_i = 0
+        if root_i < 0 or root_i >= len(self.files_dirs):
+            await self.send_json_status(writer, 404, "Not Found",
+                                        {"ok": False, "err": "bad root"}, cookie)
+            return
+        rel = (qs.get("path") or [""])[0]
+        target = self.resolve_file_path(root_i, rel)
+        if target is None:
+            await self.send_json_status(writer, 400, "Bad Request",
+                                        {"ok": False, "err": "bad path"}, cookie)
+            return
+        if not target.exists() or not target.is_dir():
+            await self.send_json_status(writer, 404, "Not Found",
+                                        {"ok": False, "err": "not found"}, cookie)
+            return
+        entries = []
+        try:
+            for p in target.iterdir():
+                try:
+                    if p.name.startswith(FILES_UPLOAD_PREFIX):
+                        continue
+                    real = Path(os.path.realpath(p))
+                    real.relative_to(self.files_dirs[root_i])
+                    st = p.stat()
+                    is_dir = p.is_dir()
+                    entries.append({
+                        "name": p.name, "dir": is_dir,
+                        "size": 0 if is_dir else int(st.st_size),
+                        "mtime": int(st.st_mtime),
+                    })
+                except Exception:
+                    continue
+        except Exception as e:
+            await self.send_json_status(writer, 500, "Internal Server Error",
+                                        {"ok": False, "err": str(e)}, cookie)
+            return
+        entries.sort(key=lambda e: (not e["dir"], e["name"].lower()))
+        roots = [{"i": i, "name": d.name or str(d), "path": str(d)}
+                 for i, d in enumerate(self.files_dirs)]
+        await self.send_json_status(writer, 200, "OK", {
+            "ok": True, "enabled": True, "max_bytes": self.files_max_bytes,
+            "roots": roots, "root": root_i, "path": self.files_rel(root_i, target),
+            "entries": entries,
+        }, cookie)
+
+    async def api_files_download(self, writer, headers, qs, cookie: str):
+        if not self.files_enabled:
+            await self.send_json_status(writer, 403, "Forbidden",
+                                        {"ok": False, "err": "files disabled"}, cookie)
+            return
+        try:
+            root_i = int((qs.get("root") or ["0"])[0])
+        except Exception:
+            root_i = 0
+        rel = (qs.get("path") or [""])[0]
+        p = self.resolve_file_path(root_i, rel)
+        if p is None:
+            await self.send_json_status(writer, 400, "Bad Request",
+                                        {"ok": False, "err": "bad path"}, cookie)
+            return
+        if not p.exists() or not p.is_file():
+            await self.send_json_status(writer, 404, "Not Found",
+                                        {"ok": False, "err": "not found"}, cookie)
+            return
+        try:
+            size = p.stat().st_size
+        except OSError:
+            await self.send_json_status(writer, 404, "Not Found",
+                                        {"ok": False, "err": "not found"}, cookie)
+            return
+        start, end, status, reason = 0, size - 1, 200, "OK"
+        rng = (headers.get("range") or "").strip()
+        if rng.lower().startswith("bytes=") and "," not in rng and size > 0:
+            a, _, b = rng[6:].partition("-")
+            try:
+                if a == "":
+                    n = int(b)
+                    start = max(0, size - n)
+                else:
+                    start = int(a)
+                    if b:
+                        end = min(size - 1, int(b))
+                if start > end or start >= size:
+                    await self.send_http(writer, 416, "Range Not Satisfiable", b"",
+                                         cookie=cookie)
+                    return
+                status, reason = 206, "Partial Content"
+            except Exception:
+                start, end, status, reason = 0, size - 1, 200, "OK"
+        length = max(0, end - start + 1)
+        ascii_name = re.sub(r"[^A-Za-z0-9._-]", "_", p.name) or "download"
+        hdr = [f"HTTP/1.1 {status} {reason}",
+               "Content-Type: application/octet-stream",
+               f"Content-Length: {length}",
+               f"Content-Disposition: attachment; filename=\"{ascii_name}\"; "
+               f"filename*=UTF-8''{quote(p.name, safe='')}",
+               "Accept-Ranges: bytes",
+               "Connection: close", "Cache-Control: no-store",
+               "X-Content-Type-Options: nosniff"]
+        if status == 206:
+            hdr.append(f"Content-Range: bytes {start}-{end}/{size}")
+        if cookie:
+            hdr.append(f"Set-Cookie: {cookie}")
+        writer.write(("\r\n".join(hdr) + "\r\n\r\n").encode())
+        try:
+            with p.open("rb") as f:
+                f.seek(start)
+                remaining = length
+                while remaining > 0:
+                    chunk = f.read(min(FILES_CHUNK, remaining))
+                    if not chunk:
+                        break
+                    writer.write(chunk)
+                    await writer.drain()
+                    remaining -= len(chunk)
+        except Exception:
+            pass
+
+    async def api_files_upload(self, reader, writer, headers, qs, cookie: str):
+        if not self.files_enabled:
+            await self.send_json_status(writer, 403, "Forbidden",
+                                        {"ok": False, "err": "files disabled"}, cookie)
+            return
+        origin = headers.get("origin")
+        if origin and not self.origin_allowed(origin, headers):
+            await self.send_json_status(writer, 403, "Forbidden",
+                                        {"ok": False, "err": "forbidden origin"}, cookie)
+            return
+        try:
+            root_i = int((qs.get("root") or ["0"])[0])
+        except Exception:
+            root_i = 0
+        if root_i < 0 or root_i >= len(self.files_dirs):
+            await self.send_json_status(writer, 404, "Not Found",
+                                        {"ok": False, "err": "bad root"}, cookie)
+            return
+        dir_rel = (qs.get("dir") or [""])[0]
+        d = self.resolve_file_path(root_i, dir_rel)
+        if d is None:
+            await self.send_json_status(writer, 400, "Bad Request",
+                                        {"ok": False, "err": "bad dir"}, cookie)
+            return
+        if not d.exists() or not d.is_dir():
+            await self.send_json_status(writer, 404, "Not Found",
+                                        {"ok": False, "err": "dir not found"}, cookie)
+            return
+        name = self.sanitize_filename((qs.get("name") or [""])[0])
+        if not name:
+            await self.send_json_status(writer, 400, "Bad Request",
+                                        {"ok": False, "err": "bad filename"}, cookie)
+            return
+        target = self.resolve_file_path(root_i, (self.files_rel(root_i, d) + "/" + name).lstrip("/"))
+        if target is None or target.parent != d:
+            await self.send_json_status(writer, 400, "Bad Request",
+                                        {"ok": False, "err": "bad filename"}, cookie)
+            return
+        overwrite = (qs.get("overwrite") or [""])[0] in ("1", "true", "yes")
+        if target.exists() and not overwrite:
+            await self.send_json_status(writer, 409, "Conflict",
+                                        {"ok": False, "err": "exists"}, cookie)
+            return
+        if target.exists() and target.is_dir():
+            await self.send_json_status(writer, 400, "Bad Request",
+                                        {"ok": False, "err": "is a directory"}, cookie)
+            return
+        try:
+            length = int(headers.get("content-length", ""))
+        except Exception:
+            await self.send_json_status(writer, 411, "Length Required",
+                                        {"ok": False, "err": "content-length required"}, cookie)
+            return
+        if length < 0 or length > self.files_max_bytes:
+            await self.send_json_status(writer, 413, "Payload Too Large",
+                                        {"ok": False, "err": "too large",
+                                         "max_bytes": self.files_max_bytes}, cookie)
+            return
+        tmp = d / f"{FILES_UPLOAD_PREFIX}{secrets.token_hex(8)}"
+        got = 0
+        try:
+            with tmp.open("wb") as f:
+                while got < length:
+                    chunk = await reader.read(min(FILES_CHUNK, length - got))
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    got += len(chunk)
+            if got != length:
+                raise IOError("incomplete body")
+            os.replace(tmp, target)
+            try:
+                os.chmod(target, 0o644)
+            except Exception:
+                pass
+        except Exception as e:
+            try:
+                tmp.unlink()
+            except Exception:
+                pass
+            await self.send_json_status(writer, 400, "Bad Request",
+                                        {"ok": False, "err": str(e)}, cookie)
+            return
+        try:
+            self.log_upload(target, got)
+        except Exception:
+            pass
+        await self.send_json_status(writer, 200, "OK", {
+            "ok": True, "name": target.name, "size": got,
+            "path": self.files_rel(root_i, target),
+        }, cookie)
+
+    def log_upload(self, target: Path, size: int):
+        # 注意：只记录目录与大小，不记录文件内容/URL token
+        parent = target.parent
+        log(f"文件上传完成：{parent.name}/{target.name} ({size} bytes)")
 
     # ---- 地址 ----
     def lan_ips(self) -> List[str]:
@@ -2210,6 +2522,16 @@ class Agent:
                 body = json.dumps(self.self_info(qs, headers), ensure_ascii=False).encode()
                 await self.send_http(writer, 200, "OK", body, ctype="application/json",
                                      cookie=cookie)
+            elif path == "/api/files":
+                await self.api_files_list(writer, qs, cookie)
+            elif path == "/api/files/download":
+                await self.api_files_download(writer, headers, qs, cookie)
+            elif path == "/api/files/upload":
+                if method != "POST":
+                    await self.send_json_status(writer, 405, "Method Not Allowed",
+                                                {"ok": False, "err": "use POST"}, cookie)
+                else:
+                    await self.api_files_upload(reader, writer, headers, qs, cookie)
             else:
                 # static 白名单（拒绝 .. / 反斜杠 / 编码绕过）
                 if ".." in path or "\\" in path or "%" in path:
@@ -2440,6 +2762,7 @@ class Agent:
                 "confirm": self.confirm,
                 "cursor": "arrow",
                 "audio": (not IS_WIN) and bool(shutil.which("parec")),
+                "files": self.files_enabled,
             })
             if self.last_cur_msg is not None:
                 cl.offer_text(self.last_cur_msg)
@@ -2859,6 +3182,12 @@ def parse_args():
                    help="连接需在屏上显示的一次性 6 位确认码（默认开）")
     p.add_argument("--no-confirm", dest="confirm", action="store_false",
                    help="关闭确认码（仅 token 鉴权，不推荐；仅限可信内网）")
+    p.add_argument("--files", action="store_true", default=False,
+                   help="开启文件传输（默认关闭；仅允许 --files-dir 指定的白名单目录）")
+    p.add_argument("--files-dir", action="append", default=None, metavar="DIR",
+                   help="文件传输允许目录，可重复指定（默认 ~/rd-files；也可用 RD_FILES_DIRS 冒号分隔）")
+    p.add_argument("--files-max-mb", type=float, default=None,
+                   help="单文件上传大小上限 MB（默认 256；也可用 RD_FILES_MAX_MB）")
     p.add_argument("--print-url", action="store_true",
                    help="只打印含 token 的访问链接并退出（不写日志/journal）")
     return p.parse_args()
@@ -2887,6 +3216,8 @@ def main():
         args.confirm = False
     if os.environ.get("RD_LAN") in ("1", "true", "yes"):
         args.lan = True
+    if os.environ.get("RD_FILES") in ("1", "true", "yes"):
+        args.files = True
     try:
         import signal
 

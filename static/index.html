@@ -73,6 +73,26 @@
   .card button.pri { background: #2563eb; border-color: #2563eb; color: #fff; }
   .card .err { color: #f87171; font-size: 12px; min-height: 16px; margin-top: 6px; }
   .card .hint { color: #8b95a7; font-size: 12px; margin-top: 6px; }
+  /* 文件传输面板 */
+  #fileCard { width: min(600px, 94vw); }
+  .filerow { display: flex; gap: 8px; align-items: center; margin-top: 10px; flex-wrap: wrap; }
+  .filerow select { background: #0d1119; color: #e6e9ef; border: 1px solid #2b3345; border-radius: 8px; padding: 7px;
+                   font-size: 13px; max-width: 100%; min-width: 0; }
+  #filePath { color: #8b95a7; font-size: 12px; word-break: break-all; flex: 1 1 80px; }
+  #fileList { margin-top: 10px; max-height: 46vh; overflow-y: auto; border: 1px solid #232938;
+              border-radius: 9px; background: #0d1119; }
+  .fitem { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid #1c2230; font-size: 13px; }
+  .fitem:last-child { border-bottom: 0; }
+  .fitem .fname { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fitem.dir .fname { color: #93c5fd; cursor: pointer; }
+  .fitem .fsize { color: #7c879b; font-size: 11px; white-space: nowrap; }
+  .fitem a, .fitem button { background: #1f2634; color: #dbe2ee; border: 1px solid #2c3548; border-radius: 6px;
+                            padding: 4px 8px; font-size: 12px; text-decoration: none; cursor: pointer; white-space: nowrap; }
+  .filerow input[type=file] { flex: 1 1 auto; color: #8b95a7; font-size: 12px; min-width: 0; }
+  #fileProgWrap { display: none; margin-top: 8px; height: 6px; background: #0d1119; border-radius: 99px; overflow: hidden; }
+  #fileProgWrap.show { display: block; }
+  #fileProg { height: 100%; width: 0; background: #2563eb; transition: width .1s; }
+  #fileMsg { color: #8b95a7; font-size: 12px; margin-top: 6px; min-height: 16px; }
   #keys { position: fixed; left: 0; right: 0; bottom: 0; z-index: 25; display: none;
           background: #141821; border-top: 1px solid #232938;
           padding: 6px calc(6px + env(safe-area-inset-right)) calc(6px + env(safe-area-inset-bottom)) calc(6px + env(safe-area-inset-left)); }
@@ -162,6 +182,7 @@
     <button id="btnFs">全屏</button>
     <button id="btnText">文本</button>
     <button id="btnClip" title="剪贴板">剪贴板</button>
+    <button id="btnFiles" title="文件上传/下载" style="display:none">文件</button>
     <a class="btn" id="btnDev" href="/devices">设备</a>
   </div>
   <div id="stage">
@@ -208,6 +229,26 @@
     <div class="hint">当前入口不是 HTTPS，浏览器不允许网页自动读剪贴板。请在下面粘贴（手机长按输入框 → 粘贴，电脑 Ctrl+V），粘贴后会自动发送到被控机。</div>
     <textarea id="clipInput" placeholder="在此粘贴（手机长按 / 电脑 Ctrl+V）…" autocapitalize="off" autocomplete="off" spellcheck="false"></textarea>
     <div class="row"><button id="clipCancel">关闭</button><button class="pri" id="clipSend">发送到被控机</button></div>
+  </div>
+</div>
+
+<div class="modal" id="fileModal">
+  <div class="card" id="fileCard">
+    <h3>文件传输</h3>
+    <div class="filerow">
+      <select id="fileRoot" title="允许的目录"></select>
+      <span id="filePath"></span>
+      <button id="fileUp">上级</button>
+    </div>
+    <div id="fileList"></div>
+    <div class="filerow">
+      <input type="file" id="fileInput" multiple>
+      <button class="pri" id="fileUploadBtn">上传到当前目录</button>
+    </div>
+    <div id="fileProgWrap"><div id="fileProg"></div></div>
+    <div id="fileMsg"></div>
+    <div class="err" id="fileErr"></div>
+    <div class="row"><button id="fileClose">关闭</button></div>
   </div>
 </div>
 
@@ -270,6 +311,8 @@
   let clipEpoch = 0;               // 本机/远端写入代次，避免异步读取旧值回写
   let clipAway = false;            // 页面隐藏/失焦过（可能去别的 App 复制）
   let clipPendingRead = false;     // 回到页面后需在用户手势里读一次本机剪贴板
+  // 文件传输（被控端 --files 开启后可用）
+  let filesAvailable = false, fileRoots = [], fRoot = 0, fPath = '', fBusy = false;
 
   // ---------- 画布 / 布局（缩放平移视图；远端画面先画到后备画布再单次缩放上屏） ----------
   const back = document.createElement('canvas');
@@ -588,6 +631,8 @@
       applyCursorKind('default');
       cur.vis = 1; layoutCursor();
       setStatus('on', '');
+      filesAvailable = !!m.files;
+      $('#btnFiles').style.display = filesAvailable ? '' : 'none';
       hideTipSoon();
       try {
         if (matchMedia('(pointer: coarse)').matches && !sessionStorage.getItem('rd_mobile_tip')) {
@@ -1641,6 +1686,137 @@
     clipPendingRead = true;
     setTimeout(() => pullLocalClip(true, true), 80);
   });
+
+  // ---------- 文件传输 ----------
+  function fmtSize(n) {
+    n = Number(n) || 0;
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+    if (n < 1024 * 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + ' MB';
+    return (n / 1024 / 1024 / 1024).toFixed(2) + ' GB';
+  }
+  async function fileLoadDir(root, path) {
+    $('#fileErr').textContent = '';
+    try {
+      const r = await fetch('/api/files?root=' + encodeURIComponent(root) +
+                            '&path=' + encodeURIComponent(path || ''), { credentials: 'same-origin' });
+      let d = {};
+      try { d = await r.json(); } catch (e) {}
+      if (!r.ok || !d.ok) throw new Error(d.err || ('HTTP ' + r.status));
+      fileRoots = d.roots || [];
+      fRoot = d.root; fPath = d.path || '';
+      const sel = $('#fileRoot');
+      sel.textContent = '';
+      fileRoots.forEach(rt => {
+        const o = document.createElement('option');
+        o.value = String(rt.i); o.textContent = rt.name + ' · ' + rt.path;
+        if (rt.i === fRoot) o.selected = true;
+        sel.appendChild(o);
+      });
+      sel.onchange = () => fileLoadDir(parseInt(sel.value, 10) || 0, '');
+      $('#filePath').textContent = '/' + fPath;
+      const list = $('#fileList'); list.textContent = '';
+      const items = (d.entries || []).slice();
+      if (fPath) items.unshift({ name: '..', dir: true, parent: true });
+      if (!items.length) {
+        const e = document.createElement('div'); e.className = 'fitem';
+        const s = document.createElement('span'); s.className = 'fsize'; s.textContent = '（空目录）';
+        e.appendChild(s); list.appendChild(e); return;
+      }
+      items.forEach(it => {
+        const row = document.createElement('div');
+        row.className = 'fitem' + (it.dir ? ' dir' : '');
+        const nm = document.createElement('span'); nm.className = 'fname';
+        nm.textContent = (it.dir ? '📁 ' : '📄 ') + it.name;
+        if (it.dir) {
+          nm.onclick = () => {
+            if (it.parent) {
+              const i = fPath.lastIndexOf('/');
+              fileLoadDir(fRoot, i < 0 ? '' : fPath.slice(0, i));
+            } else {
+              fileLoadDir(fRoot, fPath ? fPath + '/' + it.name : it.name);
+            }
+          };
+        }
+        row.appendChild(nm);
+        if (!it.dir) {
+          const sz = document.createElement('span'); sz.className = 'fsize';
+          sz.textContent = fmtSize(it.size); row.appendChild(sz);
+          const a = document.createElement('a'); a.textContent = '下载';
+          a.href = '/api/files/download?root=' + encodeURIComponent(fRoot) +
+                   '&path=' + encodeURIComponent(fPath ? fPath + '/' + it.name : it.name);
+          a.download = it.name; row.appendChild(a);
+        }
+        list.appendChild(row);
+      });
+    } catch (e) {
+      $('#fileErr').textContent = '读取目录失败：' + e.message;
+    }
+  }
+  function fileUploadOne(file) {
+    return new Promise((resolve, reject) => {
+      const q = '?root=' + encodeURIComponent(fRoot) + '&dir=' + encodeURIComponent(fPath) +
+                '&name=' + encodeURIComponent(file.name);
+      const start = (overwrite) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', '/api/files/upload' + q + (overwrite ? '&overwrite=1' : ''));
+        xhr.withCredentials = true;
+        xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+        xhr.upload.onprogress = (e) => {
+          if (!e.lengthComputable) return;
+          const pct = Math.round(e.loaded / e.total * 100);
+          $('#fileProg').style.width = pct + '%';
+          $('#fileMsg').textContent = `上传 ${file.name}：${pct}%（${fmtSize(e.loaded)} / ${fmtSize(e.total)}）`;
+        };
+        xhr.onload = () => {
+          let d = {};
+          try { d = JSON.parse(xhr.responseText); } catch (e) {}
+          if (xhr.status === 409 && !overwrite) {
+            if (confirm(`目标已存在同名文件：${file.name}\n是否覆盖？`)) return start(true);
+            return reject(new Error('已取消（文件已存在）'));
+          }
+          if (xhr.status >= 200 && xhr.status < 300 && d.ok) return resolve(d);
+          reject(new Error(d.err || ('HTTP ' + xhr.status)));
+        };
+        xhr.onerror = () => reject(new Error('网络错误'));
+        xhr.send(file);
+      };
+      start(false);
+    });
+  }
+  $('#btnFiles').onclick = () => {
+    if (!filesAvailable) { toast('被控端未开启文件传输（需 --files 启动）'); return; }
+    $('#fileModal').classList.add('show');
+    $('#fileErr').textContent = ''; $('#fileMsg').textContent = '';
+    fileLoadDir(fRoot, fPath);
+  };
+  $('#fileClose').onclick = () => $('#fileModal').classList.remove('show');
+  $('#fileUp').onclick = () => {
+    if (!fPath) return;
+    const i = fPath.lastIndexOf('/');
+    fileLoadDir(fRoot, i < 0 ? '' : fPath.slice(0, i));
+  };
+  $('#fileUploadBtn').onclick = async () => {
+    const inp = $('#fileInput');
+    const files = Array.from(inp.files || []);
+    if (!files.length) { $('#fileErr').textContent = '请先选择要上传的文件'; return; }
+    if (fBusy) return;
+    fBusy = true;
+    $('#fileErr').textContent = '';
+    $('#fileProgWrap').classList.add('show');
+    $('#fileProg').style.width = '0';
+    try {
+      for (const f of files) await fileUploadOne(f);
+      $('#fileMsg').textContent = `上传完成（${files.length} 个文件）`;
+      inp.value = '';
+      await fileLoadDir(fRoot, fPath);
+    } catch (e) {
+      $('#fileErr').textContent = '上传失败：' + e.message;
+    } finally {
+      fBusy = false;
+      $('#fileProgWrap').classList.remove('show');
+    }
+  };
 
   // ---------- 状态栏 ----------
   setInterval(() => {
