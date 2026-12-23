@@ -124,7 +124,27 @@ cp config/config.example.json ~/.config/rd-agent/config.json
 # edit to taste; CLI/env still override it
 ```
 
-## 7. Environment variables
+## 7. Native TLS and IPv6
+
+### Native TLS (no reverse proxy)
+
+```bash
+./deploy/tls/gen-selfsigned.sh ~/.config/rd-agent/tls 192.168.1.20 myhost.local
+python3 agent.py --lan --tls-cert ~/.config/rd-agent/tls/cert.pem \
+                            --tls-key ~/.config/rd-agent/tls/key.pem
+```
+
+Or set `tls_cert`/`tls_key` in `config.json` (`RD_TLS_CERT`/`RD_TLS_KEY`). The agent then serves HTTPS/WSS directly and session cookies get `Secure`. The generated certificate is self-signed (browsers warn until trusted); for public access use Tailscale Serve, `deploy/Caddyfile.example`, or the nginx + frp template.
+
+### IPv6
+
+`--ipv6` (`RD_IPV6=1`) binds `::` (dual-stack on Linux). Startup prints `http://[addr]:8797/` links for global IPv6 addresses and `/api/info` includes `lan6`. See `docs/PACKAGING.md` for packaging and third-party integrations.
+
+## 8. Wayland
+
+On Wayland sessions the agent auto-detects the portal backend (`--backend wayland` to force). Requirements: `xdg-desktop-portal` + desktop backend, `gst-launch-1.0` with `gstreamer1.0-pipewire`, `python3-gi` (PyGObject), and `dotool` (recommended) or `ydotool` for input plus `wtype` / `wl-clipboard`. On first capture a portal permission dialog appears on the controlled desktop. See `docs/PACKAGING.md` for a systemd example.
+
+## 9. Environment variables
 
 | Variable | Default | Purpose |
 |---|---|---|
@@ -149,3 +169,8 @@ cp config/config.example.json ~/.config/rd-agent/config.json
 | `RD_CLIPBOARD` | `1` | `0` disables all clipboard linkage (`--no-clipboard`) |
 | `RD_CLIPBOARD_READ` | `1` | `0` forbids reading the host clipboard (`--no-clipboard-read`) |
 | `RD_CLIPBOARD_WRITE` | `1` | `0` forbids controllers writing the host clipboard (`--no-clipboard-write`) |
+| `RD_BACKEND` | `auto` | `auto`/`x11`/`wayland`/`win` capture+input backend |
+| `RD_IPV6` | `0` | `1` binds `::` (`--ipv6`) |
+| `RD_TLS_CERT` / `RD_TLS_KEY` | empty | Native TLS certificate/key paths |
+| `RD_DEVICE_TOKENS` | empty | Per-device tokens `label=tok,label2=tok2` |
+| `RD_AUDIT` / `RD_AUDIT_LOG` | `0` / `~/.cache/rd-agent/audit.log` | Opt-in JSONL audit log |

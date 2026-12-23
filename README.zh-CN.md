@@ -3,10 +3,12 @@
 **浏览器即客户端的自托管远程桌面。** 被控机运行一个 Python agent，控制端用手机/平板/电脑打开浏览器即可远程看屏、触控、打字、双向剪贴板。走局域网、Tailscale 或自己的 HTTPS 反代，无账号、无第三方中继、无遥测。
 
 - 控制端：桌面 + 手机触控（手势、双指缩放、悬浮滚轮条、软键盘）
-- 被控端：Linux X11（Xlib/XTEST）、Windows 10（ctypes SendInput）
+- 被控端：Linux X11（Xlib/XTEST）、Linux Wayland（xdg-desktop-portal ScreenCast + PipeWire，dotool/ydotool）、Windows 10（ctypes SendInput）
 - 传输：基于 HTTP(S) 的 WebSocket；自带 token、可选 6 位确认码、自适应 JPEG/PNG 差分编码
 - 手机竖屏/横屏自适应，全屏模式可用
 - 多显示器：Linux X11（RandR）/ Windows 枚举显示器，工具栏切换，按显示器抓屏与输入/光标坐标映射
+- Wayland（自动识别）：portal ScreenCast + PipeWire 抓屏，dotool/ydotool/wtype/wl-clipboard 输入与剪贴板（可回退 XWayland）
+- 访问与运维：每设备独立 token（`--device-token LABEL=TOKEN`）、可选 JSONL 审计日志（`--audit`）、IPv6（`--ipv6`）、原生 TLS（`--tls-cert`/`--tls-key`）、Caddy/Docker/pip 打包
 
 English: [README.md](README.md)
 
@@ -47,7 +49,7 @@ python3 agent.py --files --files-dir ~/Downloads --files-dir ~/Documents --files
 - 连接确认码默认开（`RD_CONFIRM=1`）；`--no-confirm` 可关（不推荐）
 - 文件传输默认关（`--files` 开启），仅限 `--files-dir` 白名单目录，并有单文件大小上限
 - 剪贴板联动可按方向关闭：`--no-clipboard`（全禁）、`--no-clipboard-read`（禁止读被控机剪贴板）、`--no-clipboard-write`（禁止控制端改写被控机剪贴板）
-- 配置优先级 **CLI > 环境变量 > `~/.config/rd-agent/config.json`**，详见 [docs/CONFIG.md](docs/CONFIG.md) 与 `config/config.example.json`
+- 配置优先级 **CLI > 环境变量 > `~/.config/rd-agent/config.json`**，详见 [docs/CONFIG.md](docs/CONFIG.md)、[docs/PACKAGING.md](docs/PACKAGING.md) 与 `config/config.example.json`
 - token 常量时间比较、失败限速、WS 消息上限 1 MiB
 - WS 握手校验同源 Origin（或 `RD_ALLOWED_ORIGINS`）；`?token=` 只用于首次页面访问，WS 只用 HttpOnly 派生会话 cookie 或 `Authorization: Bearer`
 - Cookie 不保存原始 token，HTTPS 反代下自动加 `Secure`
@@ -57,9 +59,9 @@ python3 agent.py --files --files-dir ~/Downloads --files-dir ~/Documents --files
 
 双向自动剪贴板联动使用 `navigator.clipboard`，浏览器只在 HTTPS 或 localhost 安全上下文中提供。纯 `http://<ip>:8797` 下可用工具栏「剪贴板」/按键面板「粘贴到远端」弹出粘贴框（粘贴即同步到被控机）；配置 HTTPS（Tailscale Serve 或自己的反代）后即可全自动联动。
 
-## 限制（v0.2）
+## 限制（v0.3）
 
-- Linux 仅支持 X11（Xorg），暂不支持 Wayland
+- Wayland 通过 xdg-desktop-portal ScreenCast + PipeWire 支持（需 PyGObject、GStreamer pipewiresrc；输入需 dotool/ydotool；不支持全局光标位置/形状同步；无输入工具时回退 XWayland 仅能控制 X11 应用）
 - Windows 以 Win10 实测为准；UAC 提权窗口/锁屏可能无法抓取
 - 无内置公网中继/账号云/自动更新；公网暴露必须套 TLS
 
@@ -76,6 +78,8 @@ python3 tests/test_security.py
 python3 tests/test_files.py
 python3 tests/test_display.py
 python3 tests/test_config.py
+python3 tests/test_wayland.py
+python3 tests/test_access.py
 python3 tests/ws_test.py http://127.0.0.1:8797
 ```
 

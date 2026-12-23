@@ -12,10 +12,10 @@ Priorities agreed for the next releases (Wayland is intentionally later):
    - ~~Protocol + UI display selector (toolbar `select` shown when >1 monitor); correct per-display input/cursor coordinate mapping.~~
 3. ~~Clipboard/file privacy controls (optional disable flags) and configuration file precedence (CLI > env > config.json).~~ — implemented (`--no-clipboard`, `--no-clipboard-read`, `--no-clipboard-write`, `--no-files`; `docs/CONFIG.md`)
 
-## v0.3+
+## v0.3 — implemented (see `docs/PACKAGING.md`, `docs/CONFIG.md`)
 
-- Wayland support via xdg-desktop-portal ScreenCast + PipeWire (and remote input strategy).
-- Configurable per-device tokens, audit logging (local, opt-in).
-- Optional IPv6/TLS helpers and packagings; third-party integrations.
+- ~~Wayland support via xdg-desktop-portal ScreenCast + PipeWire~~ — `PortalCapture` (portal + GStreamer `pipewiresrc`), `WaylandInput` (dotool/ydotool/wtype/wl-clipboard, XWayland fallback), `--backend auto|x11|wayland`.
+- ~~Configurable per-device tokens, audit logging (local, opt-in)~~ — `--device-token LABEL=TOKEN` / `device_tokens`, derived per-token cookies, `--audit` JSONL log.
+- ~~Optional IPv6/TLS helpers and packagings; third-party integrations~~ — `--ipv6`, native TLS (`--tls-cert`/`--tls-key`), `deploy/tls/gen-selfsigned.sh`, `pyproject.toml`, `deploy/docker/`, `deploy/Caddyfile.example`, `docs/PACKAGING.md`.
 
 Not planned: built-in public relay/account cloud, telemetry, auto-update service.

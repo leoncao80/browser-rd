@@ -38,8 +38,12 @@ from typing import Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, quote, urlsplit
 
 HERE = Path(__file__).resolve().parent
+if not (HERE / "static").exists():
+    _pkg_share = Path(sys.prefix) / "share" / "browser-rd"
+    if (_pkg_share / "static").exists():
+        HERE = _pkg_share
 STATIC = HERE / "static"
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 IS_WIN = sys.platform == "win32"
 
 try:
@@ -100,6 +104,15 @@ MAX_WS_MSG = 1 << 20
 FILES_MAX_BYTES_DEFAULT = int(float(os.environ.get("RD_FILES_MAX_MB", "256")) * 1024 * 1024)
 FILES_CHUNK = 64 * 1024
 FILES_UPLOAD_PREFIX = ".rd-part-"
+
+
+def make_ssl_context(cert_file: str, key_file: str):
+    """原生 TLS：加载证书/私钥，返回 asyncio.start_server 可用的 SSLContext。"""
+    import ssl
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.load_cert_chain(certfile=cert_file, keyfile=key_file)
+    return ctx
 
 
 def log(*a):
@@ -757,9 +770,276 @@ def pulse_monitor_source() -> Optional[str]:
     return None
 
 
-def make_capture(display: str, monitor: Optional[dict] = None) -> CaptureBase:
+PORTAL_DEST = "org.freedesktop.portal.Desktop"
+PORTAL_PATH = "/org/freedesktop/portal/desktop"
+SCREENCAST_IFACE = "org.freedesktop.portal.ScreenCast"
+REQUEST_IFACE = "org.freedesktop.portal.Request"
+
+
+def detect_backend(forced: str = "") -> str:
+    """选择抓屏/输入后端：win / x11 / wayland（wayland 仅当会话确为 Wayland）。"""
+    f = (forced or "").strip().lower()
     if IS_WIN:
+        return "win"
+    if f in ("x11", "xorg"):
+        return "x11"
+    if f in ("wayland", "portal"):
+        return "wayland"
+    if f in ("", "auto"):
+        if os.environ.get("WAYLAND_DISPLAY") and (
+                os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland"
+                or not os.environ.get("DISPLAY")):
+            return "wayland"
+    return "x11"
+
+
+def wayland_screen_size() -> Tuple[int, int]:
+    """Wayland 下尽力获取屏幕尺寸（wlr-randr；拿不到回退 1920x1080，抓到首帧后自动修正）。"""
+    try:
+        wlr = shutil.which("wlr-randr")
+        if wlr:
+            out = subprocess.run([wlr], capture_output=True, text=True, timeout=2).stdout or ""
+            m = re.search(r"(\d+)x(\d+)\s+px", out)
+            if m:
+                return int(m.group(1)), int(m.group(2))
+    except Exception:
+        pass
+    return 1920, 1080
+
+
+def parse_portal_streams(streams) -> Tuple[int, int, int]:
+    """解析 ScreenCast.Start 返回的 streams 结果 → (node_id, width, height)。"""
+    try:
+        node = None
+        props = {}
+        for item in streams or []:
+            if isinstance(item, (list, tuple)) and len(item) >= 2:
+                node, props = item[0], (item[1] or {})
+                break
+        if node is None:
+            return 0, 0, 0
+        size = props.get("size") if isinstance(props, dict) else None
+        if isinstance(size, (list, tuple)) and len(size) == 2:
+            return int(node), int(size[0]), int(size[1])
+        return int(node), 0, 0
+    except Exception:
+        return 0, 0, 0
+
+
+def build_pipewire_pipeline(node_id: int, fd: Optional[int], fps: int,
+                            width: int = 0, height: int = 0) -> List[str]:
+    """GStreamer 管道：pipewiresrc → BGRx 原始帧 → stdout（fdsink）。"""
+    src = f"pipewiresrc path={int(node_id)}"
+    if fd is not None:
+        src += f" fd={int(fd)}"
+    caps = "video/x-raw,format=BGRx"
+    if width > 0 and height > 0:
+        caps += f",width={int(width)},height={int(height)}"
+    caps += f",framerate={max(1, int(fps))}/1"
+    gst = shutil.which("gst-launch-1.0") or shutil.which("gst-launch") or "gst-launch-1.0"
+    return [gst, "-q", src, "!", "videoconvert", "!", "videorate", "!", caps,
+            "!", "fdsink", "fd=1"]
+
+
+class PortalCapture(CaptureBase):
+    """Wayland 抓屏：xdg-desktop-portal ScreenCast + PipeWire（GStreamer pipewiresrc）。
+
+    首次抓屏会在桌面弹出 portal 权限选择框，用户授权后持续复用同一会话。
+    依赖：python3-gi（PyGObject）或 dbus-python，以及 gst-launch-1.0 + gstreamer1.0-pipewire。
+    """
+
+    def __init__(self, monitor: Optional[dict] = None):
+        self.proc = None
+        self.buf = None
+        self.mv = None
+        self.fd = None
+        self.node_id = 0
+        self.session_handle = ""
+        self.w = int(monitor.get("w") or 1920) if monitor else 1920
+        self.h = int(monitor.get("h") or 1080) if monitor else 1080
+        self.fps = max(ACTIVE_FPS, 25)
+        self._open_portal()
+        if self.w <= 0 or self.h <= 0:
+            self.w, self.h = 1920, 1080
+
+    def _open_portal(self):
+        if not (shutil.which("gst-launch-1.0") or shutil.which("gst-launch")):
+            raise RuntimeError("Wayland 抓屏需要 GStreamer（gst-launch-1.0 + gstreamer1.0-pipewire）")
+        try:
+            import gi  # type: ignore
+            from gi.repository import Gio, GLib  # type: ignore
+        except Exception:
+            raise RuntimeError("Wayland 抓屏需要 PyGObject（python3-gi）或 dbus-python")
+        try:
+            bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        except Exception as e:
+            raise RuntimeError(f"无法连接 D-Bus 会话总线：{e}")
+        unique = (bus.get_unique_name() or "").lstrip(":").replace(".", "_")
+        stoken = "rd" + secrets.token_hex(10)
+
+        def request(method: str, make_args, timeout: int = 120) -> dict:
+            token = "rd" + secrets.token_hex(8)
+            path = f"/org/freedesktop/portal/desktop/request/{unique}/{token}"
+            result: dict = {}
+            loop = GLib.MainLoop()
+            timed_out = {"v": False}
+
+            def on_signal(conn, sender, obj_path, iface, signal, params):
+                if obj_path != path:
+                    return
+                try:
+                    code, res = params.unpack()
+                    result["code"] = int(code)
+                    result["results"] = res or {}
+                except Exception as e:
+                    result["err"] = str(e)
+                loop.quit()
+
+            sub = bus.signal_subscribe(None, REQUEST_IFACE, "Response", path, None,
+                                       Gio.DBusSignalFlags.NONE, on_signal)
+
+            def on_timeout():
+                timed_out["v"] = True
+                loop.quit()
+                return False
+
+            try:
+                params = GLib.Variant(make_args[0], make_args[1](token))
+                bus.call_sync(PORTAL_DEST, PORTAL_PATH, method, params, None,
+                              Gio.DBusCallFlags.NONE, 30000, None)
+                to_id = GLib.timeout_add_seconds(timeout, on_timeout)
+                loop.run()
+                try:
+                    GLib.source_remove(to_id)
+                except Exception:
+                    pass
+            finally:
+                bus.signal_unsubscribe(sub)
+            if timed_out["v"]:
+                raise RuntimeError(f"portal {method} 超时（未授权或桌面未响应）")
+            if result.get("err"):
+                raise RuntimeError(f"portal {method} 响应解析失败：{result['err']}")
+            if result.get("code") != 0:
+                raise RuntimeError(f"portal {method} 被拒绝/取消（code={result.get('code')}）")
+            return result.get("results") or {}
+
+        res = request(f"{SCREENCAST_IFACE}.CreateSession", (
+            "(a{sv})",
+            lambda tok: ({"handle_token": GLib.Variant("s", tok),
+                          "session_handle_token": GLib.Variant("s", stoken)},),
+        ))
+        session = res.get("session_handle")
+        if isinstance(session, tuple):
+            session = session[0]
+        session = str(session or "")
+        if not session:
+            raise RuntimeError("ScreenCast 未返回 session_handle")
+        self.session_handle = session
+
+        request(f"{SCREENCAST_IFACE}.SelectSources", (
+            "(oa{sv})",
+            lambda tok: (session, {
+                "handle_token": GLib.Variant("s", tok),
+                "types": GLib.Variant("u", 1),        # 1 = MONITOR
+                "multiple": GLib.Variant("b", False),
+                "cursor_mode": GLib.Variant("u", 2),  # 2 = embedded
+            }),
+        ), timeout=60)
+
+        res = request(f"{SCREENCAST_IFACE}.Start", (
+            "(osa{sv})",
+            lambda tok: (session, "", {"handle_token": GLib.Variant("s", tok)}),
+        ), timeout=120)
+        node, sw, sh = parse_portal_streams(res.get("streams"))
+        if not node:
+            raise RuntimeError("ScreenCast 未返回屏幕流（用户取消或 portal 不可用）")
+        self.node_id = int(node)
+        if sw > 0 and sh > 0:
+            self.w, self.h = sw, sh
+
+        # OpenPipeWireRemote：拿受限 PipeWire 连接 fd（失败时退回 path 连接）
+        try:
+            params = GLib.Variant("(a{sv})", ({},))
+            reply, fdlist = bus.call_with_unix_fd_list_sync(
+                PORTAL_DEST, PORTAL_PATH, SCREENCAST_IFACE, "OpenPipeWireRemote",
+                params, GLib.VariantType.new("(h)"), Gio.DBusCallFlags.NONE,
+                30000, None, None)
+            idx = reply.unpack()[0]
+            if idx >= 0:
+                self.fd = int(fdlist.get(idx))
+        except Exception as e:
+            log("OpenPipeWireRemote 失败，尝试仅用 node path：", repr(e))
+            self.fd = None
+
+    def _spawn(self):
+        argv = build_pipewire_pipeline(self.node_id, self.fd, self.fps, self.w, self.h)
+        pass_fds = (self.fd,) if self.fd is not None else ()
+        self.proc = subprocess.Popen(
+            argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            pass_fds=pass_fds, bufsize=self.w * self.h * 4)
+        if self.fd is not None:
+            try:
+                os.close(self.fd)
+            except Exception:
+                pass
+            self.fd = None
+        self.buf = bytearray(self.w * self.h * 4)
+        self.mv = memoryview(self.buf)
+
+    def grab(self):
+        if self.proc is None:
+            self._spawn()
+        n = self.w * self.h * 4
+        got = 0
+        out = self.proc.stdout
+        while got < n:
+            r = out.readinto(self.mv[got:]) if hasattr(out, "readinto") else None
+            if not r:
+                chunk = out.read(n - got)
+                if not chunk:
+                    raise EOFError("pipewiresrc/gst-launch 管道断开")
+                self.mv[got:got + len(chunk)] = chunk
+                got += len(chunk)
+                continue
+            got += r
+        return np.frombuffer(self.mv, dtype=np.uint8).view(np.uint32).reshape(self.h, self.w)
+
+    def close(self):
+        if self.proc is not None:
+            try:
+                self.proc.kill()
+                self.proc.wait(timeout=2)
+            except Exception:
+                pass
+            self.proc = None
+        try:
+            import gi  # type: ignore
+            from gi.repository import Gio, GLib  # type: ignore
+            if self.session_handle:
+                bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+                bus.call_sync(PORTAL_DEST, self.session_handle,
+                              "org.freedesktop.portal.Session", "Close",
+                              None, None, Gio.DBusCallFlags.NONE, 2000, None)
+        except Exception:
+            pass
+        try:
+            if self.fd is not None:
+                os.close(self.fd)
+        except Exception:
+            pass
+        self.fd = None
+
+
+def make_capture(display: str, monitor: Optional[dict] = None,
+                 backend: Optional[str] = None) -> CaptureBase:
+    backend = backend or ("win" if IS_WIN else "x11")
+    if backend == "win":
         return WinCapture(monitor)
+    if backend == "wayland":
+        try:
+            return PortalCapture(monitor)
+        except Exception as e:
+            log("Wayland portal 抓屏不可用，尝试 X11/XWayland 回退：", e)
     try:
         return XShmCapture(display, monitor)
     except Exception as e:
@@ -1495,6 +1775,246 @@ class WinInput:
 # --------------------------------------------------------------------------- #
 # WebSocket 工具
 # --------------------------------------------------------------------------- #
+# ---- Wayland 远程输入（dotool 优先，ydotool / wtype / wl-clipboard 辅助；否则回退 XWayland） ----
+WAYLAND_KEYSYM_MAP = {
+    "Control_L": "ctrl", "Control_R": "ctrl", "Shift_L": "shift", "Shift_R": "shift",
+    "Alt_L": "alt", "Alt_R": "alt", "Super_L": "super", "Super_R": "super",
+    "Return": "enter", "KP_Enter": "enter", "BackSpace": "backspace",
+    "Escape": "esc", "Tab": "tab", "space": "space", "Delete": "delete",
+    "Insert": "insert", "Home": "home", "End": "end", "Prior": "pageup",
+    "Next": "pagedown", "Up": "up", "Down": "down", "Left": "left",
+    "Right": "right", "Print": "print", "Menu": "menu", "Pause": "pause",
+    "minus": "minus", "equal": "equal", "comma": "comma", "period": "period",
+    "slash": "slash", "backslash": "backslash", "semicolon": "semicolon",
+    "apostrophe": "apostrophe", "grave": "grave", "bracketleft": "bracketleft",
+    "bracketright": "bracketright", "KP_Add": "kpadd", "KP_Subtract": "kpsubtract",
+    "KP_Multiply": "kpmultiply", "KP_Divide": "kpdivide", "KP_Decimal": "kpdot",
+    "KP_Equal": "kpequal",
+}
+for _i in range(1, 13):
+    WAYLAND_KEYSYM_MAP[f"F{_i}"] = f"f{_i}"
+_WAYLAND_BTN = {1: "left", 2: "middle", 3: "right"}
+_YDOTOOL_BTN = {1: ("0x40", "0x80"), 2: ("0x42", "0x82"), 3: ("0x41", "0x81")}
+
+
+def wayland_key_name(ks: str) -> str:
+    if not ks:
+        return ""
+    if ks in WAYLAND_KEYSYM_MAP:
+        return WAYLAND_KEYSYM_MAP[ks]
+    low = ks.lower()
+    if low in ("return", "enter"):
+        return "enter"
+    if low in ("esc", "escape"):
+        return "esc"
+    if len(low) == 1:
+        return low
+    return low
+
+
+class WaylandInput:
+    """Wayland 输入注入：dotool（推荐，uinput 脚本）、ydotool、wtype、wl-clipboard。
+
+    dotool 命令通过 stdin 传入：mouseto/click/key/keydown/keyup/type/wheel。
+    若两者都未安装，则尝试回退到 XWayland 的 X11Input（只能控制 X11 应用）。
+    """
+
+    def __init__(self, display: str = ""):
+        self.display = display
+        self.lock = threading.Lock()
+        self.mods: set = set()
+        self.x = 0
+        self.y = 0
+        self.dotool = shutil.which("dotool")
+        self.ydotool = shutil.which("ydotool")
+        self.wtype = shutil.which("wtype")
+        self.wl_copy = shutil.which("wl-copy")
+        self.wl_paste = shutil.which("wl-paste")
+        self.fallback = None
+        if not (self.dotool or self.ydotool):
+            log("Wayland 输入工具缺失（建议安装 dotool 或 ydotool），尝试 XWayland 回退")
+            try:
+                self.fallback = X11Input(display)
+            except Exception:
+                self.fallback = None
+
+    def _run(self, argv: List[str], data: Optional[bytes] = None) -> bool:
+        try:
+            r = subprocess.run(argv, input=data, timeout=3,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return r.returncode == 0
+        except Exception:
+            return False
+
+    def _dotool(self, *lines: str) -> bool:
+        if not self.dotool or not lines:
+            return False
+        return self._run([self.dotool], ("\n".join(lines) + "\n").encode())
+
+    def _move(self, x: int, y: int):
+        self.x, self.y = int(x), int(y)
+        if self.dotool:
+            self._dotool(f"mouseto {self.x} {self.y}")
+        elif self.ydotool:
+            self._run([self.ydotool, "mousemove", "-a", "-x", str(self.x), "-y", str(self.y)])
+
+    def move_to(self, x: int, y: int):
+        with self.lock:
+            if self.fallback is not None:
+                return self.fallback.move_to(x, y)
+            self._move(x, y)
+
+    def move_rel(self, dx: int, dy: int):
+        with self.lock:
+            if self.fallback is not None:
+                return self.fallback.move_rel(dx, dy)
+            self._move(self.x + int(dx), self.y + int(dy))
+
+    def button(self, btn: int, down: bool):
+        try:
+            btn = int(btn)
+        except Exception:
+            btn = 1
+        if btn not in (1, 2, 3):
+            btn = 1
+        with self.lock:
+            if self.fallback is not None:
+                return self.fallback.button(btn, down)
+            if self.dotool:
+                nm = _WAYLAND_BTN[btn]
+                self._dotool(f"{'buttondown' if down else 'buttonup'} {nm}")
+            elif self.ydotool:
+                code = _YDOTOOL_BTN[btn][0 if down else 1]
+                self._run([self.ydotool, "click", code])
+
+    def scroll(self, dy: int):
+        steps = max(-15, min(15, int(dy)))
+        with self.lock:
+            if self.fallback is not None:
+                return self.fallback.scroll(steps)
+            if not steps:
+                return
+            if self.dotool:
+                self._dotool(f"wheel {steps}")
+            elif self.ydotool:
+                self._run([self.ydotool, "click", "0x04" if steps > 0 else "0x08"])
+
+    def key_down(self, name: str):
+        with self.lock:
+            if self.fallback is not None:
+                return self.fallback.key_down(name)
+            k = wayland_key_name(name)
+            if not k:
+                return
+            if self.dotool:
+                self._dotool(f"keydown {k}")
+            elif self.ydotool:
+                self._run([self.ydotool, "key", k + ":1"])
+
+    def key_up(self, name: str):
+        with self.lock:
+            if self.fallback is not None:
+                return self.fallback.key_up(name)
+            k = wayland_key_name(name)
+            if not k:
+                return
+            if self.dotool:
+                self._dotool(f"keyup {k}")
+            elif self.ydotool:
+                self._run([self.ydotool, "key", k + ":0"])
+
+    def tap(self, name: str):
+        with self.lock:
+            if self.fallback is not None:
+                return self.fallback.tap(name)
+            k = wayland_key_name(name)
+            if not k:
+                return
+            if self.dotool:
+                self._dotool(f"key {k}")
+            elif self.ydotool:
+                self._run([self.ydotool, "key", k])
+
+    def combo(self, mods, name: str):
+        with self.lock:
+            if self.fallback is not None:
+                return self.fallback.combo(mods, name)
+            k = wayland_key_name(name)
+            if not k:
+                return
+            parts = []
+            for m in mods or []:
+                parts.append(wayland_key_name(MOD_KEYSYM.get(m, str(m))))
+            parts.append(k)
+            combo = "+".join(p for p in parts if p)
+            if self.dotool:
+                self._dotool(f"key {combo}")
+
+    def type_text(self, text: str):
+        if not text:
+            return
+        with self.lock:
+            if self.fallback is not None:
+                return self.fallback.type_text(text)
+            if self.wtype:
+                for i, chunk in enumerate(text.split("\n")):
+                    if i > 0:
+                        self._run([self.wtype, "-k", "Return"])
+                    if chunk:
+                        self._run([self.wtype, "--", chunk])
+                return
+            if self.dotool:
+                for i, chunk in enumerate(text.split("\n")):
+                    if i > 0:
+                        self._dotool("key enter")
+                    if chunk:
+                        self._dotool(f"type {chunk}")
+
+    def poll_cursor(self):
+        if self.fallback is not None:
+            return self.fallback.poll_cursor()
+        return None
+
+    def get_clip(self) -> str:
+        if self.fallback is not None:
+            return self.fallback.get_clip()
+        if not self.wl_paste:
+            return ""
+        try:
+            r = subprocess.run([self.wl_paste, "--no-newline"], capture_output=True, timeout=2)
+            if r.returncode == 0:
+                return r.stdout.decode("utf-8", "replace")
+        except Exception:
+            pass
+        return ""
+
+    def set_clip(self, text: str) -> bool:
+        if self.fallback is not None:
+            return self.fallback.set_clip(text)
+        if not self.wl_copy:
+            return False
+        try:
+            r = subprocess.run([self.wl_copy], input=str(text).encode(), timeout=2,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return r.returncode == 0
+        except Exception:
+            return False
+
+    def release_all(self):
+        if self.fallback is not None:
+            try:
+                return self.fallback.release_all()
+            except Exception:
+                pass
+        for m in list(self.mods):
+            self.mods.discard(m)
+        try:
+            for k in ("Control_L", "Shift_L", "Alt_L", "Super_L"):
+                self.key_up(k)
+        except Exception:
+            pass
+
+
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 
@@ -1566,6 +2086,7 @@ class Client:
         self.closed = False
         self.dropped = 0
         self.agent = None
+        self.token_label = ""
 
     def offer(self, data: bytes) -> bool:
         if self.closed:
@@ -1769,7 +2290,7 @@ class StreamWorker(threading.Thread):
                     self.prev = None
                 if self.capture is None:
                     mon = a.cur_monitor()
-                    self.capture = make_capture(a.display, mon)
+                    self.capture = make_capture(a.display, mon, getattr(a, "backend", None))
                     self.cap_monitor = a.monitor_i
                     self.grabber = GrabThread(self.capture, self.stop_ev,
                                               use_shm=isinstance(self.capture, XShmCapture))
@@ -2196,6 +2717,8 @@ class Agent:
         self.bind = args.bind
         if args.lan and args.bind == "127.0.0.1":
             self.bind = "0.0.0.0"
+        if getattr(args, "ipv6", False) and self.bind in ("127.0.0.1", "0.0.0.0"):
+            self.bind = "::"
         self.display = args.display or os.environ.get("DISPLAY") or ":0"
         if not IS_WIN:
             os.environ["DISPLAY"] = self.display
@@ -2203,8 +2726,21 @@ class Agent:
         self.token = self._load_token()
         # Cookie 不存原始 token：用进程级随机密钥派生，重启后旧 cookie 失效需重新输入 token
         self.session_secret = secrets.token_urlsafe(32)
-        self.cookie_value = hashlib.sha256(
-            (self.token + "\0" + self.session_secret).encode()).hexdigest()
+        self.cookie_value = self._derive_cookie(self.token)
+        self.device_tokens = self._load_device_tokens()
+        self.tokens_by_value: Dict[str, str] = {self.token: "master"}
+        for label, tok in self.device_tokens.items():
+            if tok and tok not in self.tokens_by_value:
+                self.tokens_by_value[tok] = label
+        self.cookie_by_value: Dict[str, str] = {
+            self._derive_cookie(t): label for t, label in self.tokens_by_value.items()
+        }
+        self.tls_enabled = False
+        # 审计日志（本地 JSONL，默认关闭）
+        self.audit_enabled = bool(getattr(args, "audit", False))
+        self.audit_path = Path(getattr(args, "audit_log", None) or
+                               (Path.home() / ".cache" / "rd-agent" / "audit.log")).expanduser()
+        self.audit_lock = threading.Lock()
         self.allowed_origins = {
             o.strip().rstrip("/") for o in os.environ.get("RD_ALLOWED_ORIGINS", "").split(",")
             if o.strip()
@@ -2234,7 +2770,11 @@ class Agent:
                 self.w, self.h = x11_geometry(self.display)
             except Exception:
                 self.w, self.h = 1920, 1080
-        self.inp = WinInput() if IS_WIN else X11Input(self.display)
+        self.backend = "win" if IS_WIN else detect_backend(getattr(args, "backend", "") or "")
+        if self.backend == "wayland":
+            self.inp = WaylandInput(self.display)
+        else:
+            self.inp = WinInput() if IS_WIN else X11Input(self.display)
         self.monitors = self._load_monitors()
         # 默认选主屏（Windows 无 primary 标记时选第 0 块）
         self.monitor_i = 0
@@ -2259,7 +2799,52 @@ class Agent:
         self.last_cur_msg = None
         self.last_cur_pos = None
 
+    # ---- 审计日志 ----
+    def audit(self, event: str, **fields):
+        if not self.audit_enabled:
+            return
+        rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "event": event}
+        rec.update(fields)
+        try:
+            line = json.dumps(rec, ensure_ascii=False) + "\n"
+        except Exception:
+            return
+        try:
+            with self.audit_lock:
+                self.audit_path.parent.mkdir(parents=True, exist_ok=True)
+                new = not self.audit_path.exists()
+                with open(self.audit_path, "a", encoding="utf-8") as f:
+                    f.write(line)
+                if new:
+                    try:
+                        os.chmod(self.audit_path, 0o600)
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
     # ---- token ----
+    def _derive_cookie(self, tok: str) -> str:
+        return hashlib.sha256((tok + "\0" + self.session_secret).encode()).hexdigest()
+
+    def _load_device_tokens(self) -> Dict[str, str]:
+        """解析每设备独立 token：dict 或 ["label=token", ...] 或 [{name, token}]。"""
+        raw = getattr(self.args, "device_tokens", None)
+        if not raw:
+            raw = os.environ.get("RD_DEVICE_TOKENS", "").strip() or None
+        return _parse_tokens(raw)
+
+    def match_token(self, tok: str) -> Optional[str]:
+        if not tok:
+            return None
+        for value, label in self.tokens_by_value.items():
+            try:
+                if secrets.compare_digest(tok, value):
+                    return label
+            except Exception:
+                continue
+        return None
+
     def _load_token(self) -> str:
         t = os.environ.get("RD_TOKEN") or getattr(self.args, "token", None)
         if t:
@@ -2282,6 +2867,10 @@ class Agent:
 
     # ---- 显示器 ----
     def _load_monitors(self) -> List[dict]:
+        if getattr(self, "backend", "") == "wayland":
+            w, h = wayland_screen_size()
+            return [{"i": 0, "name": "wayland", "x": 0, "y": 0,
+                     "w": int(w), "h": int(h), "primary": True}]
         try:
             mons = enumerate_monitors(self.display)
         except Exception as e:
@@ -2457,7 +3046,7 @@ class Agent:
             "entries": entries,
         }, cookie)
 
-    async def api_files_download(self, writer, headers, qs, cookie: str):
+    async def api_files_download(self, writer, headers, qs, cookie: str, actor: str = ""):
         if not self.files_enabled:
             await self.send_json_status(writer, 403, "Forbidden",
                                         {"ok": False, "err": "files disabled"}, cookie)
@@ -2516,6 +3105,8 @@ class Agent:
         if cookie:
             hdr.append(f"Set-Cookie: {cookie}")
         writer.write(("\r\n".join(hdr) + "\r\n\r\n").encode())
+        self.audit("file_download", actor=actor, root=root_i,
+                   path=self.files_rel(root_i, p), size=length)
         try:
             with p.open("rb") as f:
                 f.seek(start)
@@ -2530,7 +3121,8 @@ class Agent:
         except Exception:
             pass
 
-    async def api_files_upload(self, reader, writer, headers, qs, cookie: str):
+    async def api_files_upload(self, reader, writer, headers, qs, cookie: str,
+                               actor: str = ""):
         if not self.files_enabled:
             await self.send_json_status(writer, 403, "Forbidden",
                                         {"ok": False, "err": "files disabled"}, cookie)
@@ -2617,6 +3209,8 @@ class Agent:
             self.log_upload(target, got)
         except Exception:
             pass
+        self.audit("file_upload", actor=actor, root=root_i,
+                   path=self.files_rel(root_i, target), size=got)
         await self.send_json_status(writer, 200, "OK", {
             "ok": True, "name": target.name, "size": got,
             "path": self.files_rel(root_i, target),
@@ -2646,6 +3240,28 @@ class Agent:
                 if iface.startswith(("docker", "veth", "br-", "zt", "tailscale")):
                     continue
                 if ip.startswith(("100.", "10.147.")):
+                    continue
+                ips.append(ip)
+        except Exception:
+            pass
+        return ips
+
+    def lan_ipv6(self) -> List[str]:
+        ips: List[str] = []
+        if IS_WIN:
+            return ips
+        try:
+            out = subprocess.run(["ip", "-6", "-o", "addr", "show", "scope", "global"],
+                                 capture_output=True, text=True, timeout=3).stdout or ""
+            for line in out.splitlines():
+                m = re.search(r"inet6 ([0-9a-fA-F:]+)/", line)
+                if not m:
+                    continue
+                ip = m.group(1)
+                if ip.startswith(("fe80", "::1")):
+                    continue
+                iface = line.split()[1]
+                if iface.startswith(("docker", "veth", "br-", "zt", "tailscale")):
                     continue
                 ips.append(ip)
         except Exception:
@@ -2696,11 +3312,14 @@ class Agent:
             if path == "/ws" and is_ws:
                 if not self.origin_allowed(headers.get("origin", ""), headers):
                     self.note_auth_fail(peer_ip)
+                    self.audit("auth_fail", ip=peer_ip, path=path, reason="origin")
                     await self.send_http(writer, 403, "Forbidden", b"forbidden origin")
                     return
                 # WS 只接受 cookie 或 Authorization Bearer；?token= 仅用于首次打开页面
-                if not self.check_auth(qs, headers, allow_query=False):
+                label = self.match_auth(qs, headers, allow_query=False)
+                if not label:
                     self.note_auth_fail(peer_ip)
+                    self.audit("auth_fail", ip=peer_ip, path=path)
                     if self.too_many_fails(peer_ip):
                         await self.send_http(writer, 429, "Too Many Requests", b"too many attempts")
                         return
@@ -2709,8 +3328,10 @@ class Agent:
                 await self.handle_ws(reader, writer, headers, qs, peer_ip)
                 return
 
-            if not self.check_auth(qs, headers):
+            label = self.match_auth(qs, headers)
+            if not label:
                 self.note_auth_fail(peer_ip)
+                self.audit("auth_fail", ip=peer_ip, path=path)
                 if self.too_many_fails(peer_ip):
                     await self.send_http(writer, 429, "Too Many Requests", b"too many attempts")
                     return
@@ -2741,13 +3362,13 @@ class Agent:
             elif path == "/api/files":
                 await self.api_files_list(writer, qs, cookie)
             elif path == "/api/files/download":
-                await self.api_files_download(writer, headers, qs, cookie)
+                await self.api_files_download(writer, headers, qs, cookie, actor=label)
             elif path == "/api/files/upload":
                 if method != "POST":
                     await self.send_json_status(writer, 405, "Method Not Allowed",
                                                 {"ok": False, "err": "use POST"}, cookie)
                 else:
-                    await self.api_files_upload(reader, writer, headers, qs, cookie)
+                    await self.api_files_upload(reader, writer, headers, qs, cookie, actor=label)
             else:
                 # static 白名单（拒绝 .. / 反斜杠 / 编码绕过）
                 if ".." in path or "\\" in path or "%" in path:
@@ -2811,30 +3432,45 @@ class Agent:
         except Exception:
             return False
 
-    def check_auth(self, qs, headers, allow_query: bool = True) -> bool:
+    def match_auth(self, qs, headers, allow_query: bool = True) -> Optional[str]:
+        """校验凭据并返回身份标签（"master" 或设备标签）；失败返回 None。"""
         if allow_query:
             q = qs.get("token")
-            if q and q[0] and secrets.compare_digest(q[0], self.token):
-                return True
+            if q and q[0]:
+                label = self.match_token(q[0])
+                if label:
+                    return label
         auth = headers.get("authorization", "")
         if auth.lower().startswith("bearer "):
-            tok = auth[7:].strip()
-            if tok and secrets.compare_digest(tok, self.token):
-                return True
+            label = self.match_token(auth[7:].strip())
+            if label:
+                return label
         for part in headers.get("cookie", "").split(";"):
             if "=" in part:
                 k, v = part.strip().split("=", 1)
-                if k == "rd_token":
-                    if v and secrets.compare_digest(v, self.cookie_value):
-                        return True
-        return False
+                if k == "rd_token" and v:
+                    for cv, label in self.cookie_by_value.items():
+                        try:
+                            if secrets.compare_digest(v, cv):
+                                return label
+                        except Exception:
+                            continue
+        return None
+
+    def check_auth(self, qs, headers, allow_query: bool = True) -> bool:
+        return self.match_auth(qs, headers, allow_query) is not None
 
     def make_cookie(self, qs, headers) -> str:
         q = qs.get("token")
-        if not q or not secrets.compare_digest(q[0], self.token):
+        if not q:
             return ""
-        secure = "; Secure" if headers.get("x-forwarded-proto", "").lower() == "https" else ""
-        return (f"rd_token={self.cookie_value}; Path=/; Max-Age=31536000; "
+        label = self.match_token(q[0])
+        if not label:
+            return ""
+        val = self._derive_cookie(q[0])
+        secure = "; Secure" if (getattr(self, "tls_enabled", False) or
+                               headers.get("x-forwarded-proto", "").lower() == "https") else ""
+        return (f"rd_token={val}; Path=/; Max-Age=31536000; "
                 f"HttpOnly; SameSite=Lax{secure}")
 
     def note_auth_fail(self, ip: str):
@@ -2853,7 +3489,8 @@ class Agent:
             "lan": self.lan_ips(), "port": self.port, "token": self.token,
             "confirm": self.confirm, "ver": VERSION,
             "clipboard": self.clipboard, "clip_read": self.clipboard_read,
-            "clip_write": self.clipboard_write,
+            "clip_write": self.clipboard_write, "backend": self.backend,
+            "lan6": self.lan_ipv6(),
         }
 
     # ---- 设备列表 ----
@@ -2934,8 +3571,10 @@ class Agent:
         cid = self.next_cid
         self.next_cid += 1
         cl = Client(cid, writer, peer_ip)
+        cl.token_label = self.match_auth(qs, headers, allow_query=False) or "master"
         sender_task = asyncio.create_task(cl.sender())
         log(f"WS connect #{cid} from {peer_ip}")
+        self.audit("ws_connect", cid=cid, actor=cl.token_label, ip=peer_ip)
         try:
             # 一次性确认码
             if self.confirm:
@@ -2965,9 +3604,11 @@ class Agent:
                         if tries >= 3:
                             break
                 if not ok:
+                    self.audit("confirm_denied", cid=cid, actor=cl.token_label, ip=peer_ip)
                     cl.offer_text({"t": "confirm_denied"})
                     await asyncio.sleep(0.2)
                     return
+                self.audit("confirm_ok", cid=cid, actor=cl.token_label, ip=peer_ip)
                 self.clear_confirm_code()
 
             cl.authed = True
@@ -2976,7 +3617,8 @@ class Agent:
             cl.offer_text({
                 "t": "hello", "name": self.name, "w": self.w, "h": self.h,
                 "fps": ACTIVE_FPS, "ver": VERSION,
-                "input": "win" if IS_WIN else "x11",
+                "input": self.backend,
+                "client": cl.token_label,
                 "confirm": self.confirm,
                 "cursor": "arrow",
                 "audio": (not IS_WIN) and bool(shutil.which("parec")),
@@ -3015,6 +3657,7 @@ class Agent:
             except Exception:
                 pass
             sender_task.cancel()
+            self.audit("ws_close", cid=cid, actor=cl.token_label, ip=peer_ip)
             log(f"WS close #{cid} from {peer_ip}")
 
     async def client_loop(self, reader, cl: Client):
@@ -3104,7 +3747,9 @@ class Agent:
         elif t == "text":
             inp.type_text(str(msg.get("text", "")))
         elif t == "setclip":
+            actor = getattr(cl, "token_label", "") or "master"
             if not self.clipboard_write:
+                self.audit("clipboard_write_denied", actor=actor, ip=getattr(cl, "peer", ""))
                 cl.offer_text({"t": "clip", "text": "", "src": "remote",
                                "err": "被控端已禁用剪贴板" if not self.clipboard else "被控端已禁用剪贴板写入"})
                 return
@@ -3112,10 +3757,14 @@ class Agent:
             self.clip_from_client = hashlib.sha1(txt.encode()).hexdigest()
             inp.set_clip(txt)
             self.last_clip = txt
+            self.audit("clipboard_write", actor=actor, ip=getattr(cl, "peer", ""),
+                       chars=len(txt))
             # 同步给其他控制端；不回发给发送者（避免本机剪贴板回环/重复提示）
             self.broadcast_json({"t": "clip", "text": txt, "src": "remote"}, exclude=cl.cid)
         elif t == "getclip":
             if not self.clipboard_read:
+                self.audit("clipboard_read_denied", actor=getattr(cl, "token_label", "") or "master",
+                           ip=getattr(cl, "peer", ""))
                 cl.offer_text({"t": "clip", "text": "", "src": "remote",
                                "err": "被控端已禁用剪贴板" if not self.clipboard else "被控端已禁用剪贴板读取"})
                 return
@@ -3150,7 +3799,9 @@ class Agent:
             cl.offer_text({"t": "pong", "ts": msg.get("ts")})
         elif t == "screen":
             try:
-                self.set_monitor(msg.get("i", 0))
+                if self.set_monitor(msg.get("i", 0)):
+                    self.audit("screen_select", actor=getattr(cl, "token_label", "") or "master",
+                               monitor=self.monitor_i)
             except Exception as e:
                 log("screen switch err", e)
 
@@ -3361,31 +4012,41 @@ class Agent:
     # ---- 启动 ----
     async def run(self):
         self.loop = asyncio.get_running_loop()
-        server = await asyncio.start_server(self.handle, self.bind, self.port, limit=131072)
-        if not IS_WIN:
-            try:
-                self.w, self.h = x11_geometry(self.display)
-            except Exception:
-                pass
+        ssl_ctx = None
+        cert = str(getattr(self.args, "tls_cert", "") or "").strip()
+        key = str(getattr(self.args, "tls_key", "") or "").strip()
+        if cert or key:
+            if not (cert and key):
+                raise RuntimeError("--tls-cert 与 --tls-key 需同时指定")
+            ssl_ctx = make_ssl_context(cert, key)
+            self.tls_enabled = True
+            log("已启用原生 TLS：", cert)
+        server = await asyncio.start_server(self.handle, self.bind, self.port,
+                                            limit=131072, ssl=ssl_ctx)
         self.stream.start()
         self.audio_worker.start()
         self._tasks = [asyncio.create_task(self.cursor_loop()),
                        asyncio.create_task(self.clip_loop()),
                        asyncio.create_task(self.net_monitor())]
-        log(f"rd-agent {VERSION} 监听 {self.bind}:{self.port} · 屏幕 {self.w}x{self.h} · 设备 {self.name}")
+        log(f"rd-agent {VERSION} 监听 {self.bind}:{self.port} · 屏幕 {self.w}x{self.h} · 设备 {self.name} · 后端 {self.backend}")
+        self.audit("start", name=self.name, backend=self.backend, bind=self.bind,
+                   port=self.port, tls=self.tls_enabled)
+        scheme = "https" if self.tls_enabled else "http"
         token_file = Path(getattr(self.args, "token_file", DEFAULT_TOKEN_FILE)).expanduser()
-        print(f"本机入口： http://127.0.0.1:{self.port}/  （首次打开需输入令牌文件 {token_file} 中的 token）", flush=True)
+        print(f"本机入口： {scheme}://127.0.0.1:{self.port}/  （首次打开需输入令牌文件 {token_file} 中的 token）", flush=True)
         if self.bind in ("0.0.0.0", "::"):
             for ip in self.lan_ips():
-                print(f"局域网：   http://{ip}:{self.port}/", flush=True)
+                print(f"局域网：   {scheme}://{ip}:{self.port}/", flush=True)
+            for ip in self.lan_ipv6():
+                print(f"IPv6：     {scheme}://[{ip}]:{self.port}/", flush=True)
             try:
                 ts = subprocess.run(["tailscale", "ip", "-4"], capture_output=True, text=True,
                                     timeout=3).stdout.strip().splitlines()
                 for ip in ts:
-                    print(f"Tailscale：http://{ip.strip()}:{self.port}/", flush=True)
+                    print(f"Tailscale：{scheme}://{ip.strip()}:{self.port}/", flush=True)
             except Exception:
                 pass
-        print(f"设备列表： http://127.0.0.1:{self.port}/devices  （含 token 链接：agent.py --print-url）", flush=True)
+        print(f"设备列表： {scheme}://127.0.0.1:{self.port}/devices  （含 token 链接：agent.py --print-url）", flush=True)
         async with server:
             await server.serve_forever()
 
@@ -3429,6 +4090,20 @@ def parse_args(argv=None):
                    help="是否允许读取被控机剪贴板并同步到控制端（默认开；--no-clipboard-read 禁用）")
     p.add_argument("--clipboard-write", action=argparse.BooleanOptionalAction, default=None,
                    help="是否允许控制端改写被控机剪贴板（默认开；--no-clipboard-write 禁用）")
+    p.add_argument("--backend", choices=["auto", "x11", "wayland", "win"], default=None,
+                   help="抓屏/输入后端（默认 auto：Wayland 会话自动用 xdg-desktop-portal ScreenCast + PipeWire）")
+    p.add_argument("--ipv6", action=argparse.BooleanOptionalAction, default=None,
+                   help="监听 IPv6（所有接口 ::），默认关闭；也可用 RD_IPV6=1")
+    p.add_argument("--tls-cert", default=None, metavar="CERT",
+                   help="原生 TLS 证书文件（PEM，需与 --tls-key 同时指定；也可用 RD_TLS_CERT）")
+    p.add_argument("--tls-key", default=None, metavar="KEY",
+                   help="原生 TLS 私钥文件（PEM；也可用 RD_TLS_KEY）")
+    p.add_argument("--device-token", action="append", dest="device_tokens", default=None, metavar="LABEL=TOKEN",
+                   help="每设备独立 token（可重复；也可用 RD_DEVICE_TOKENS=label=tok,label2=tok2 或 config.json device_tokens）")
+    p.add_argument("--audit", action=argparse.BooleanOptionalAction, default=None,
+                   help="开启本地 JSONL 审计日志（默认关闭；也可用 RD_AUDIT=1）")
+    p.add_argument("--audit-log", default=None, metavar="PATH",
+                   help="审计日志路径（默认 ~/.cache/rd-agent/audit.log；也可用 RD_AUDIT_LOG）")
     p.add_argument("--print-url", action="store_true",
                    help="只打印含 token 的访问链接并退出（不写日志/journal）")
     return p.parse_args(argv)
@@ -3466,6 +4141,39 @@ def _load_config_file(path: Path) -> dict:
     return {}
 
 
+def _parse_tokens(raw) -> Dict[str, str]:
+    """解析每设备 token：dict / "label=tok,label2=tok2" / ["label=tok"] / [{name, token}]。"""
+    out: Dict[str, str] = {}
+    if not raw:
+        return out
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            label, tok = str(k).strip(), str(v or "").strip()
+            if label and tok:
+                out[label] = tok
+        return out
+    if isinstance(raw, str):
+        items = [p for p in raw.split(",") if p.strip()]
+    elif isinstance(raw, (list, tuple)):
+        items = list(raw)
+    else:
+        return out
+    for item in items:
+        if isinstance(item, dict):
+            label = str(item.get("name") or item.get("label") or "").strip()
+            tok = str(item.get("token") or "").strip()
+            if label and tok:
+                out[label] = tok
+            continue
+        s = str(item).strip()
+        if "=" in s:
+            label, tok = s.split("=", 1)
+            label, tok = label.strip(), tok.strip()
+            if label and tok:
+                out[label] = tok
+    return out
+
+
 def resolve_config(args) -> argparse.Namespace:
     """合并配置：CLI > 环境变量 > config.json > 内置默认值。"""
     cfg_path = Path(getattr(args, "config", None) or default_config_path()).expanduser()
@@ -3474,6 +4182,8 @@ def resolve_config(args) -> argparse.Namespace:
     def pick(attr: str, env: Optional[str], key: str, default, kind: str = "str"):
         v = getattr(args, attr, None)
         if v is not None:
+            if kind == "tokens":
+                return _parse_tokens(v)
             return v
         if env:
             raw = os.environ.get(env)
@@ -3496,6 +4206,10 @@ def resolve_config(args) -> argparse.Namespace:
                     parts = [p for p in raw.split(os.pathsep) if p.strip()]
                     if parts:
                         return parts
+                elif kind == "tokens":
+                    toks = _parse_tokens(raw)
+                    if toks:
+                        return toks
                 elif raw != "" or kind == "allow_empty":
                     return raw
         if key in cfg and cfg[key] is not None:
@@ -3518,6 +4232,10 @@ def resolve_config(args) -> argparse.Namespace:
                     items = [p for p in raw.split(os.pathsep) if p.strip()]
                     if items:
                         return items
+            elif kind == "tokens":
+                toks = _parse_tokens(raw)
+                if toks:
+                    return toks
             else:
                 return str(raw)
         return default
@@ -3538,6 +4256,14 @@ def resolve_config(args) -> argparse.Namespace:
     args.clipboard = pick("clipboard", "RD_CLIPBOARD", "clipboard", True, "bool")
     args.clipboard_read = pick("clipboard_read", "RD_CLIPBOARD_READ", "clipboard_read", True, "bool")
     args.clipboard_write = pick("clipboard_write", "RD_CLIPBOARD_WRITE", "clipboard_write", True, "bool")
+    args.backend = pick("backend", "RD_BACKEND", "backend", "auto")
+    args.ipv6 = pick("ipv6", "RD_IPV6", "ipv6", False, "bool")
+    args.tls_cert = pick("tls_cert", "RD_TLS_CERT", "tls_cert", "")
+    args.tls_key = pick("tls_key", "RD_TLS_KEY", "tls_key", "")
+    args.device_tokens = pick("device_tokens", "RD_DEVICE_TOKENS", "device_tokens", {}, "tokens")
+    args.audit = pick("audit", "RD_AUDIT", "audit", False, "bool")
+    args.audit_log = pick("audit_log", "RD_AUDIT_LOG", "audit_log",
+                          str(Path.home() / ".cache" / "rd-agent" / "audit.log"))
     args.config = str(cfg_path)
     args._config_loaded = bool(cfg)
     return args
@@ -3557,8 +4283,9 @@ def main():
             print("未找到 token：请先启动一次 agent 或用 --token/--token-file 指定", file=sys.stderr)
             raise SystemExit(1)
         uq = quote(tok, safe="")
-        print(f"http://127.0.0.1:{args.port}/?token={uq}")
-        print(f"http://127.0.0.1:{args.port}/devices?token={uq}")
+        scheme = "https" if (args.tls_cert and args.tls_key) else "http"
+        print(f"{scheme}://127.0.0.1:{args.port}/?token={uq}")
+        print(f"{scheme}://127.0.0.1:{args.port}/devices?token={uq}")
         return
     try:
         import signal

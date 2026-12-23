@@ -1,4 +1,4 @@
-# browser-rd Protocol (v0.2)
+# browser-rd Protocol (v0.3)
 
 All client/agent communication uses HTTP for pages and APIs and a single WebSocket (`/ws`) for streamed frames, input, clipboard, and control messages. Binary WebSocket messages carry screen frames and audio; text messages are UTF-8 JSON.
 
@@ -8,8 +8,8 @@ All client/agent communication uses HTTP for pages and APIs and a single WebSock
 |---|---|---|---|
 | GET | `/` or `/index.html` | token/cookie/Bearer | Controller page. A `?token=<token>` on this request sets the session cookie. |
 | GET | `/devices` or `/devices.html` | same | Device list page (reads `config/devices.json`) |
-| GET | `/api/ping` | none | Minimal liveness: `{"ok": true, "ver": "0.2.0"}` |
-| GET | `/api/info` | required | Host details: name, id, resolution, lan, port, token, confirm, version |
+| GET | `/api/ping` | none | Minimal liveness: `{"ok": true, "ver": "0.3.0"}` |
+| GET | `/api/info` | required | Host details: name, id, resolution, lan, lan6, port, token, confirm, backend, version |
 | GET | `/api/devices` | required | Enriched device list with per-endpoint online probe |
 | GET | `/api/files` | required | List allowed file roots and a directory (`root`, `path`); 403 unless `--files` is enabled |
 | POST | `/api/files/upload` | required | Upload raw request body as a file (`root`, `dir`, `name`, optional `overwrite=1`) |
@@ -20,8 +20,9 @@ All client/agent communication uses HTTP for pages and APIs and a single WebSock
 Authentication order/behavior:
 
 - Page/API requests accept `?token=<token>`, `Cookie: rd_token=<session>`, or `Authorization: Bearer <token>`.
+- `--device-token LABEL=TOKEN` / `device_tokens` adds per-device tokens that authenticate identically to the master token. Each credential gets its own derived session cookie; the matched label (`master` or device label) is used for audit logging and the `hello.client` field.
 - WebSocket requests **reject** `?token=`; only cookie or Bearer is accepted.
-- The session cookie value is derived from the token and a per-process secret (never the raw token). It is `HttpOnly; SameSite=Lax; Max-Age=31536000; Path=/`, plus `Secure` when the request carries `X-Forwarded-Proto: https`.
+- The session cookie value is derived from the matched token and a per-process secret (never the raw token). It is `HttpOnly; SameSite=Lax; Max-Age=31536000; Path=/`, plus `Secure` when native TLS is enabled or the request carries `X-Forwarded-Proto: https`.
 - Failed authentication increments a per-IP counter; more than 30 failures in 10 minutes yields HTTP 429.
 - Missing token or failed auth returns HTTP 401 with the login page; wrong/foreign WebSocket `Origin` returns 403.
 
@@ -53,7 +54,7 @@ Cookie: rd_token=<session>            # or Authorization: Bearer <token>
 
 | Type | Fields | Meaning |
 |---|---|---|
-| `hello` | `name, w, h, fps, ver, input, confirm, cursor, audio, files, clipboard, clip_read, clip_write, disp, monitors` | Authenticated; `input` is `x11` or `win`; `audio`/`files` indicate support; `clipboard`/`clip_read`/`clip_write` advertise clipboard privacy switches; `disp` is the active monitor index and `monitors` the enumerated list |
+| `hello` | `name, w, h, fps, ver, input, client, confirm, cursor, audio, files, clipboard, clip_read, clip_write, disp, monitors` | Authenticated; `input` is `x11`, `win`, or `wayland`; `client` is the auth label (`master` or device label); `audio`/`files` indicate support; `clipboard`/`clip_read`/`clip_write` advertise clipboard privacy switches; `disp` is the active monitor index and `monitors` the enumerated list |
 | `screen` | `w, h, i, monitors` | Active monitor or remote resolution changed; `i` is the new monitor index and `monitors` the full list |
 | `cur` | `x, y, vis, cs` | Cursor position and CSS cursor kind (`default`, `pointer`, `text`, `move`, `ew-resize`, ...) |
 | `clip` | `text, src, err?` | Clipboard text changed (`src` is `"remote"`); `err` is set (with empty `text`) when clipboard read/write is disabled on the agent |

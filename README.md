@@ -3,9 +3,9 @@
 **Self-hosted remote desktop in your browser.** Run one Python agent on the controlled machine, open a web page on any phone/tablet/PC, and control it over LAN, Tailscale, or your own HTTPS reverse proxy. No accounts, no vendor relay, no telemetry.
 
 - Browser client: desktop and mobile (touch gestures, pinch zoom, on-screen scroll wheel, soft keyboard)
-- Controlled host: Linux X11 (Python + Xlib/XTEST) and Windows 10 (ctypes SendInput)
+- Controlled host: Linux X11 (Python + Xlib/XTEST), Linux Wayland (xdg-desktop-portal ScreenCast + PipeWire, dotool/ydotool), and Windows 10 (ctypes SendInput)
 - Transport: WebSocket over HTTP(S); no third-party server or account required
-- Self-host everything: token auth, optional 6-digit confirmation code, adaptive JPEG/PNG delta encoding
+- Self-host everything: token auth (master + per-device tokens), optional native TLS or reverse proxy, optional audit log, optional 6-digit confirmation code, adaptive JPEG/PNG delta encoding
 
 [中文说明](README.zh-CN.md)
 
@@ -80,11 +80,13 @@ Automatic two-way clipboard sync uses `navigator.clipboard`, which browsers only
 - Clipboard linkage: remote changes pushed to controllers; controlled host polling pushes changes back; clipboard fallbacks for HTTP contexts
 - Optional file transfer (opt-in `--files`): allow-listed directories, browser upload/download with progress, size limits, filename sanitization, atomic writes, HTTP Range downloads
 - Multi-display: enumerates monitors on Linux X11 (RandR) and Windows, toolbar display selector, per-monitor capture and input/cursor coordinate mapping
+- Wayland (auto-detected): portal ScreenCast + PipeWire capture, dotool/ydotool/wtype/wl-clipboard input/clipboard with XWayland fallback
+- Access & operations: per-device tokens (`--device-token LABEL=TOKEN`), opt-in JSONL audit log (`--audit`), IPv6 (`--ipv6`), native TLS (`--tls-cert`/`--tls-key`), Caddy/Docker/pip packaging
 - Optional audio, TOTP-free 6-digit confirmation code shown as desktop notification
 
-## Limitations (v0.2)
+## Limitations (v0.3)
 
-- **Linux only supports X11** (Xorg). Wayland is not supported yet.
+- **Wayland** is supported via xdg-desktop-portal ScreenCast + PipeWire (needs PyGObject, GStreamer pipewiresrc; input needs dotool/ydotool; cursor position/shape sync is unavailable; XWayland fallback only reaches X11 apps).
 - Windows 10 is the tested Windows target; UAC-elevated windows may capture as black, and post-login/lock screen requires a dedicated interaction evaluation.
 - No built-in public relay/account service, no auto-update.
 - Plain HTTP is unencrypted: only use it on LAN/Tailscale, or put TLS in front for public exposure.
@@ -94,7 +96,8 @@ Automatic two-way clipboard sync uses `navigator.clipboard`, which browsers only
 - [docs/PROTOCOL.md](docs/PROTOCOL.md) — HTTP endpoints, WebSocket auth, binary frame and JSON message formats
 - [docs/SELF_HOSTING.md](docs/SELF_HOSTING.md) — LAN, Tailscale, nginx + frp + TLS deployment templates
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — capture, encoding, bandwidth adaptation, input pipeline
-- [docs/CONFIG.md](docs/CONFIG.md) — config file, precedence, privacy switches
+- [docs/CONFIG.md](docs/CONFIG.md) — config file, precedence, privacy switches, per-device tokens, audit log
+- [docs/PACKAGING.md](docs/PACKAGING.md) — pip/Docker/systemd packaging, native TLS, IPv6, third-party integrations
 - [docs/ROADMAP.md](docs/ROADMAP.md) — next features (Wayland, per-device tokens, audit logging)
 - [SECURITY.md](SECURITY.md) — threat model and reporting
 - [CONTRIBUTING.md](CONTRIBUTING.md) — development and test commands
@@ -108,6 +111,8 @@ python3 tests/test_security.py        # HTTP/WS auth, Origin, cookie, limits (no
 python3 tests/test_files.py           # file transfer: allow-list, traversal, upload/download (no X11 needed)
 python3 tests/test_display.py         # multi-display: enumeration, switching, coordinate mapping (no X11 needed)
 python3 tests/test_config.py          # config precedence, clipboard privacy switches (no X11 needed)
+python3 tests/test_wayland.py         # Wayland backend/portal/pipeline/input helpers (no Wayland needed)
+python3 tests/test_access.py          # device tokens, audit log, IPv6/TLS config (no X11 needed)
 python3 tests/ws_test.py http://127.0.0.1:8797   # live smoke test (needs a running agent + token)
 ```
 

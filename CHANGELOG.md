@@ -2,6 +2,24 @@
 
 All notable changes to browser-rd are documented here. The project follows semantic versioning from `0.1.0`.
 
+## 0.3.0 — 2026-12-24
+
+### Added
+
+- Wayland support (v0.3 roadmap item 1):
+  - `PortalCapture`: xdg-desktop-portal ScreenCast (CreateSession/SelectSources/Start/OpenPipeWireRemote over GDBus via PyGObject) + GStreamer `pipewiresrc` → BGRx → `fdsink`, reusing the existing diff/encode pipeline.
+  - `WaylandInput`: `dotool` (preferred) / `ydotool` pointer + keyboard injection, `wtype` Unicode text, `wl-copy`/`wl-paste` clipboard, XWayland XTEST fallback when no Wayland input tool is installed.
+  - `--backend auto|x11|wayland|win` (config `backend`, env `RD_BACKEND`) and Wayland monitor fallback (`wayland_screen_size`), `hello.input` reports `wayland`.
+- Access control and audit (v0.3 roadmap item 2):
+  - Per-device tokens: `--device-token LABEL=TOKEN` (repeatable), `RD_DEVICE_TOKENS=label=tok,...`, config `device_tokens` (dict/list); each token authenticates HTTP/WS with its own derived session cookie and is labelled in `hello.client` and audit entries.
+  - Opt-in local JSONL audit log: `--audit` / `--no-audit`, `--audit-log PATH` (`RD_AUDIT`, `RD_AUDIT_LOG`, config `audit`/`audit_log`, default `~/.cache/rd-agent/audit.log`, mode 0600). Events: start, auth_fail, ws_connect, ws_close, confirm_ok, confirm_denied, file_upload, file_download, clipboard_write, clipboard_write_denied, clipboard_read_denied, screen_select; never logs tokens, clipboard text, or file content.
+- Networking/packaging/integrations (v0.3 roadmap item 3):
+  - IPv6: `--ipv6` / `RD_IPV6` binds `::`; startup prints IPv6 URLs; `/api/info` adds `lan6`.
+  - Native TLS: `--tls-cert` / `--tls-key` (env `RD_TLS_CERT`/`RD_TLS_KEY`, config `tls_cert`/`tls_key`) with automatic `Secure` cookies and `https://` `--print-url`; `deploy/tls/gen-selfsigned.sh` helper.
+  - Packaging: `pyproject.toml` (pip/editable install with `browser-rd-agent` entry point and share/browser-rd static assets), `deploy/docker/Dockerfile` + `docker-compose.yml`, `docs/PACKAGING.md`.
+  - Third-party integrations: `deploy/Caddyfile.example`, documented Caddy/nginx/frp/Tailscale recipes, per-device tokens for automation, audit log JSONL for SIEM shipping, HTTP API notes.
+  - Tests: `tests/test_wayland.py` (backend detection, portal stream parsing, GStreamer pipeline, dotool/wtype/wl-clipboard/fallback input) and `tests/test_access.py` (device tokens + cookies, WS client label, audit log events/privacy/permissions, IPv6 bind, TLS context and Secure cookie, new config precedence).
+
 ## 0.2.0 — 2026-12-24
 
 ### Added

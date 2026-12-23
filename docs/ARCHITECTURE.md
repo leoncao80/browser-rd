@@ -6,7 +6,8 @@ browser-rd is a single-file Python agent (`agent.py`) plus a static browser clie
 
 1. **Capture**
    - Linux X11: MIT-SHM zero-copy grab of the root window via ctypes (`XShmGetImage`), with a fallback to `ffmpeg -f x11grab` when SHM is unavailable.
-   - Windows: `PIL.ImageGrab` with monitor enumeration (`monitors()`) and selectable screen index.
+   - Windows: `PIL.ImageGrab` with monitor enumeration (`EnumDisplayMonitors`) and selectable monitors.
+   - Wayland: xdg-desktop-portal ScreenCast (`CreateSession`/`SelectSources`/`Start`/`OpenPipeWireRemote` over GDBus via PyGObject) streamed through a GStreamer `pipewiresrc` → BGRx → `fdsink` pipeline; falls back to X11/XWayland if the portal is unavailable.
    - A grab worker runs ahead of the encoding loop so grab latency overlaps with encoding; input events wake the stream immediately for low click-to-pixel latency.
 
 2. **Diff and encode**
@@ -23,8 +24,9 @@ browser-rd is a single-file Python agent (`agent.py`) plus a static browser clie
    - Per-client send queue; overflow requests a full-screen resync instead of accumulating stale frames.
 
 5. **Input**
-   - Linux: python-xlib XTEST injection (`MotionNotify`, button 4/5 for scroll, key presses with modifier tracking), falling back to `xdotool`; cursor shape is read via `libXfixes` (`XFixesGetCursorImage`) and mapped to CSS cursor keywords.
-   - Windows: ctypes `SendInput` for absolute/relative mouse, buttons, wheel, and Unicode keyboard input.
+   - Linux X11: python-xlib XTEST injection (`MotionNotify`, button 4/5 for scroll, key presses with modifier tracking), falling back to `xdotool`; cursor shape is read via `libXfixes` (`XFixesGetCursorImage`) and mapped to CSS cursor keywords.
+   - Linux Wayland: `dotool` (stdin script: `mouseto`, `click`, `key`, `type`, `wheel`) preferred, `ydotool` secondary, `wtype` for Unicode text, `wl-copy`/`wl-paste` for clipboard; falls back to XWayland XTEST when no Wayland input tool exists.
+   - Windows: ctypes `SendInput` for absolute/relative mouse (normalized to the virtual desktop), buttons, wheel, and Unicode keyboard input.
    - Clipboard: polls the host clipboard (0.6s) and broadcasts changes; accepts controller clipboard pushes and excludes the sender to avoid echo loops.
 
 6. **Cursor loop**
@@ -39,4 +41,4 @@ browser-rd is a single-file Python agent (`agent.py`) plus a static browser clie
 
 ## Security model
 
-See `SECURITY.md` and `docs/PROTOCOL.md`. Key points: token authentication with derived session cookies, WebSocket `Origin` allow-listing, confirmation codes on by default, rate limiting, bounded message sizes, and path-traversal-safe static serving.
+See `SECURITY.md` and `docs/PROTOCOL.md`. Key points: token authentication (master + optional per-device tokens) with per-token derived session cookies, optional native TLS, WebSocket `Origin` allow-listing, confirmation codes on by default, rate limiting, bounded message sizes, opt-in local JSONL audit logging, clipboard/files privacy switches, and path-traversal-safe static serving.

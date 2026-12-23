@@ -27,7 +27,14 @@ Example (`config/config.example.json`):
   "files_max_mb": 256,
   "clipboard": true,
   "clipboard_read": true,
-  "clipboard_write": true
+  "clipboard_write": true,
+  "backend": "auto",
+  "ipv6": false,
+  "tls_cert": "",
+  "tls_key": "",
+  "device_tokens": {},
+  "audit": false,
+  "audit_log": "~/.cache/rd-agent/audit.log"
 }
 ```
 
@@ -52,10 +59,17 @@ Copy it to `~/.config/rd-agent/config.json` and edit as needed. Paths support `~
 | `clipboard` | `--clipboard` / `--no-clipboard` | `RD_CLIPBOARD` | `true` | Master clipboard linkage switch |
 | `clipboard_read` | `--clipboard-read` / `--no-clipboard-read` | `RD_CLIPBOARD_READ` | `true` | Allow host → controller clipboard sync (`getclip`, polling) |
 | `clipboard_write` | `--clipboard-write` / `--no-clipboard-write` | `RD_CLIPBOARD_WRITE` | `true` | Allow controller → host clipboard writes (`setclip`) |
+| `backend` | `--backend auto\|x11\|wayland\|win` | `RD_BACKEND` | `auto` | Capture/input backend; `auto` selects Wayland portal in a Wayland session |
+| `ipv6` | `--ipv6` / `--no-ipv6` | `RD_IPV6` | `false` | Bind `::` instead of `127.0.0.1`/`0.0.0.0` |
+| `tls_cert` | `--tls-cert CERT` | `RD_TLS_CERT` | `""` | Native TLS certificate (PEM), requires `tls_key` |
+| `tls_key` | `--tls-key KEY` | `RD_TLS_KEY` | `""` | Native TLS private key (PEM), requires `tls_cert` |
+| `device_tokens` | `--device-token LABEL=TOKEN` (repeatable) | `RD_DEVICE_TOKENS` (`label=tok,label2=tok2`) | `{}` | Per-device tokens; each authenticates like the master token and is attributed by label in the audit log |
+| `audit` | `--audit` / `--no-audit` | `RD_AUDIT` | `false` | Enable local JSONL audit logging |
+| `audit_log` | `--audit-log PATH` | `RD_AUDIT_LOG` | `~/.cache/rd-agent/audit.log` | Audit log path (created mode 0600) |
 
 Booleans accept `1/0`, `true/false`, `yes/no`, `on/off` in environment variables and strings in JSON.
 
-`token` is intentionally not read from the config file; use `--token`, `RD_TOKEN`, or a mode-0600 token file.
+`token` is intentionally not read from the config file; use `--token`, `RD_TOKEN`, or a mode-0600 token file. Per-device tokens (`device_tokens`) are accepted in addition to the master token and can be revoked individually; they are not returned by `/api/info` or `/api/devices`.
 
 ## Clipboard privacy controls
 
@@ -63,6 +77,25 @@ Booleans accept `1/0`, `true/false`, `yes/no`, `on/off` in environment variables
 - `--no-clipboard-read`: the agent never reads the controlled host's clipboard (`getclip` returns an error, host polling stops); controllers may still push text to the host if write is enabled.
 - `--no-clipboard-write`: the agent ignores `setclip` from controllers; the host clipboard is never modified by controllers. Host → controller sync still works if read is enabled.
 - These switches are advertised to the browser in the WebSocket `hello` message (`clipboard`, `clip_read`, `clip_write`) so the UI disables the affected behaviour instead of retrying.
+
+## Per-device tokens and audit logging
+
+```json
+{
+  "device_tokens": {"phone": "long-random-token-1", "tablet": "long-random-token-2"},
+  "audit": true,
+  "audit_log": "~/.cache/rd-agent/audit.log"
+}
+```
+
+- Any configured device token authenticates HTTP and WebSocket requests (Bearer header, `?token=` for the first page load, and its own derived `rd_token` session cookie).
+- Each client is labelled (`master` or the device label) in logs/audit and in the `hello` message (`client`).
+- With `audit` enabled, JSON Lines are appended with `ts`, `event`, `actor`, `ip`, and event fields. Tokens, clipboard contents, and file contents are never written. Events: `start`, `auth_fail`, `ws_connect`, `ws_close`, `confirm_ok`, `confirm_denied`, `file_upload`, `file_download`, `clipboard_write`, `clipboard_write_denied`, `clipboard_read_denied`, `screen_select`.
+
+## Wayland and native TLS
+
+- `backend: "auto"` uses X11 on Xorg and xdg-desktop-portal ScreenCast + PipeWire on Wayland (see `docs/PACKAGING.md` for required packages). Force with `--backend x11|wayland`.
+- `tls_cert` + `tls_key` make the agent serve HTTPS/WSS directly; session cookies gain `Secure` automatically. See `docs/PACKAGING.md` and `deploy/tls/gen-selfsigned.sh`.
 
 ## File transfer privacy
 

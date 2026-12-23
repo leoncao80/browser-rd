@@ -13,5 +13,12 @@
   "files_max_mb": 256,
   "clipboard": true,
   "clipboard_read": true,
-  "clipboard_write": true
+  "clipboard_write": true,
+  "backend": "auto",
+  "ipv6": false,
+  "tls_cert": "",
+  "tls_key": "",
+  "device_tokens": {},
+  "audit": false,
+  "audit_log": "~/.cache/rd-agent/audit.log"
 }

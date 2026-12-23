@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Caddy reverse proxy with automatic HTTPS for browser-rd.
+# Point rd.example.com at this host, then: caddy run --config deploy/Caddyfile.example
+rd.example.com {
+    encode zstd gzip
+    reverse_proxy 127.0.0.1:8797 {
+        # WebSocket upgrade is forwarded automatically by Caddy.
+        header_up X-Forwarded-Proto {scheme}
+    }
+}
