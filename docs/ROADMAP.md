@@ -10,7 +10,7 @@ Priorities agreed for the next releases (Wayland is intentionally later):
 2. ~~**Multi-display**~~ — implemented
    - ~~Enumerate monitors on Linux X11 (RandR 1.5/1.2/xrandr) and Windows (EnumDisplayMonitors).~~
    - ~~Protocol + UI display selector (toolbar `select` shown when >1 monitor); correct per-display input/cursor coordinate mapping.~~
-3. Clipboard/file privacy controls (optional disable flags) and configuration file precedence (CLI > env > config.json).
+3. ~~Clipboard/file privacy controls (optional disable flags) and configuration file precedence (CLI > env > config.json).~~ — implemented (`--no-clipboard`, `--no-clipboard-read`, `--no-clipboard-write`, `--no-files`; `docs/CONFIG.md`)
 
 ## v0.3+
 

@@ -16,6 +16,12 @@ Environment=RD_LAN=0
 # Environment=RD_FILES=1
 # Environment=RD_FILES_DIRS=%h/rd-files
 # Environment=RD_FILES_MAX_MB=256
+# 剪贴板隐私开关（0 关闭）：
+# Environment=RD_CLIPBOARD=1
+# Environment=RD_CLIPBOARD_READ=1
+# Environment=RD_CLIPBOARD_WRITE=1
+# 配置文件默认 ~/.config/rd-agent/config.json（CLI > 环境变量 > config.json）
+# Environment=RD_CONFIG=%h/.config/rd-agent/config.json
 # WorkingDirectory=/path/to/browser-rd
 ExecStartPre=/bin/sh -c 'for i in $(seq 1 90); do [ -e /tmp/.X11-unix/X0 ] && [ -f "$HOME/.Xauthority" ] && exit 0; sleep 1; done; exit 0'
 ExecStart=/usr/bin/python3 /path/to/browser-rd/agent.py

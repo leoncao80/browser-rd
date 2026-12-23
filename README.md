@@ -57,6 +57,8 @@ When enabled, a 「文件」/ Files button appears in the client toolbar for bro
 - Binds `127.0.0.1:8797` by default. Use `--lan` (`RD_LAN=1`) only on a trusted LAN/Tailscale network; HTTP is **not encrypted**.
 - Connection confirmation code is **on by default** (`RD_CONFIRM=1`). Disable only on a trusted network with `--no-confirm`.
 - File transfer is **off by default** (`--files` to enable) and limited to `--files-dir` allow-listed roots with a per-file size cap.
+- Clipboard linkage can be disabled or restricted in each direction: `--no-clipboard`, `--no-clipboard-read`, `--no-clipboard-write` (or `clipboard`, `clipboard_read`, `clipboard_write` in config).
+- Configuration precedence is **CLI > environment variables > `~/.config/rd-agent/config.json`**; see [docs/CONFIG.md](docs/CONFIG.md) and `config/config.example.json`.
 - Tokens are compared in constant time; login failures are rate-limited per IP; WS messages are capped at 1 MiB.
 - WebSocket handshakes require a same-origin `Origin` header (or one listed in `RD_ALLOWED_ORIGINS`). `?token=` is only accepted for the initial page request; WebSocket auth uses an HttpOnly derived session cookie or `Authorization: Bearer`.
 - The session cookie is derived from a per-process secret, not the raw token, and gains `Secure` behind an HTTPS reverse proxy (`X-Forwarded-Proto: https`).
@@ -92,7 +94,8 @@ Automatic two-way clipboard sync uses `navigator.clipboard`, which browsers only
 - [docs/PROTOCOL.md](docs/PROTOCOL.md) — HTTP endpoints, WebSocket auth, binary frame and JSON message formats
 - [docs/SELF_HOSTING.md](docs/SELF_HOSTING.md) — LAN, Tailscale, nginx + frp + TLS deployment templates
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — capture, encoding, bandwidth adaptation, input pipeline
-- [docs/ROADMAP.md](docs/ROADMAP.md) — next features (file transfer, multi-display, Wayland)
+- [docs/CONFIG.md](docs/CONFIG.md) — config file, precedence, privacy switches
+- [docs/ROADMAP.md](docs/ROADMAP.md) — next features (Wayland, per-device tokens, audit logging)
 - [SECURITY.md](SECURITY.md) — threat model and reporting
 - [CONTRIBUTING.md](CONTRIBUTING.md) — development and test commands
 - [CHANGELOG.md](CHANGELOG.md) — release history
@@ -104,6 +107,7 @@ python3 -m py_compile agent.py
 python3 tests/test_security.py        # HTTP/WS auth, Origin, cookie, limits (no X11 needed)
 python3 tests/test_files.py           # file transfer: allow-list, traversal, upload/download (no X11 needed)
 python3 tests/test_display.py         # multi-display: enumeration, switching, coordinate mapping (no X11 needed)
+python3 tests/test_config.py          # config precedence, clipboard privacy switches (no X11 needed)
 python3 tests/ws_test.py http://127.0.0.1:8797   # live smoke test (needs a running agent + token)
 ```
 

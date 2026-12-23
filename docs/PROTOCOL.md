@@ -53,10 +53,10 @@ Cookie: rd_token=<session>            # or Authorization: Bearer <token>
 
 | Type | Fields | Meaning |
 |---|---|---|
-| `hello` | `name, w, h, fps, ver, input, confirm, cursor, audio, files, disp, monitors` | Authenticated; `input` is `x11` or `win`; `audio`/`files` indicate support; `disp` is the active monitor index and `monitors` the enumerated list |
+| `hello` | `name, w, h, fps, ver, input, confirm, cursor, audio, files, clipboard, clip_read, clip_write, disp, monitors` | Authenticated; `input` is `x11` or `win`; `audio`/`files` indicate support; `clipboard`/`clip_read`/`clip_write` advertise clipboard privacy switches; `disp` is the active monitor index and `monitors` the enumerated list |
 | `screen` | `w, h, i, monitors` | Active monitor or remote resolution changed; `i` is the new monitor index and `monitors` the full list |
 | `cur` | `x, y, vis, cs` | Cursor position and CSS cursor kind (`default`, `pointer`, `text`, `move`, `ew-resize`, ...) |
-| `clip` | `text, src` | Clipboard text changed (`src` is `"remote"`) |
+| `clip` | `text, src, err?` | Clipboard text changed (`src` is `"remote"`); `err` is set (with empty `text`) when clipboard read/write is disabled on the agent |
 | `audio` | `on, rate, ch, err` | Audio stream state |
 | `pong` | `ts` | Reply to `ping` (echoes `ts`) |
 | `reset` | — | Hint to reset display buffers (full-frame binary follows) |
@@ -110,8 +110,8 @@ The client draws rectangles in order onto its unscaled back buffer, then scales 
 | `kup` | `code, key, mods?` | Release modifier key |
 | `key` | `key, code?, mods?` | Legacy one-shot key combo |
 | `text` | `text` | Type text; ASCII is typed key-by-key, non-ASCII uses clipboard + Ctrl+V |
-| `setclip` | `text` | Set remote clipboard and sync to other controllers (sender excluded) |
-| `getclip` | — | Request current remote clipboard (`clip` reply) |
+| `setclip` | `text` | Set remote clipboard and sync to other controllers (sender excluded); if `clipboard_write` is disabled the agent does not modify the host clipboard and replies `clip` with `err` |
+| `getclip` | — | Request current remote clipboard (`clip` reply); if `clipboard_read` is disabled the reply has empty `text` and `err` |
 | `audio` | `on` (0/1) | Subscribe/unsubscribe from audio packets |
 | `resync` | — | Request full-screen resend |
 | `screen` | `i` | Select monitor index (all platforms); answered/broadcast as a server `screen` message |

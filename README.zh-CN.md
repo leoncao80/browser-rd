@@ -46,6 +46,8 @@ python3 agent.py --files --files-dir ~/Downloads --files-dir ~/Documents --files
 - 默认只绑 `127.0.0.1:8797`；`--lan`（`RD_LAN=1`）开放 0.0.0.0，HTTP 明文仅限可信局域网/Tailscale
 - 连接确认码默认开（`RD_CONFIRM=1`）；`--no-confirm` 可关（不推荐）
 - 文件传输默认关（`--files` 开启），仅限 `--files-dir` 白名单目录，并有单文件大小上限
+- 剪贴板联动可按方向关闭：`--no-clipboard`（全禁）、`--no-clipboard-read`（禁止读被控机剪贴板）、`--no-clipboard-write`（禁止控制端改写被控机剪贴板）
+- 配置优先级 **CLI > 环境变量 > `~/.config/rd-agent/config.json`**，详见 [docs/CONFIG.md](docs/CONFIG.md) 与 `config/config.example.json`
 - token 常量时间比较、失败限速、WS 消息上限 1 MiB
 - WS 握手校验同源 Origin（或 `RD_ALLOWED_ORIGINS`）；`?token=` 只用于首次页面访问，WS 只用 HttpOnly 派生会话 cookie 或 `Authorization: Bearer`
 - Cookie 不保存原始 token，HTTPS 反代下自动加 `Secure`
@@ -63,7 +65,7 @@ python3 agent.py --files --files-dir ~/Downloads --files-dir ~/Documents --files
 
 ## 文档
 
-- [docs/PROTOCOL.md](docs/PROTOCOL.md)、[docs/SELF_HOSTING.md](docs/SELF_HOSTING.md)、[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)、[docs/ROADMAP.md](docs/ROADMAP.md)
+- [docs/PROTOCOL.md](docs/PROTOCOL.md)、[docs/SELF_HOSTING.md](docs/SELF_HOSTING.md)、[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)、[docs/ROADMAP.md](docs/ROADMAP.md)、[docs/CONFIG.md](docs/CONFIG.md)
 - [SECURITY.md](SECURITY.md)、[CONTRIBUTING.md](CONTRIBUTING.md)、[CHANGELOG.md](CHANGELOG.md)
 
 ## 测试
@@ -73,6 +75,7 @@ python3 -m py_compile agent.py
 python3 tests/test_security.py
 python3 tests/test_files.py
 python3 tests/test_display.py
+python3 tests/test_config.py
 python3 tests/ws_test.py http://127.0.0.1:8797
 ```
 

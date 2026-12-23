@@ -316,6 +316,8 @@
   let clipPendingRead = false;     // 回到页面后需在用户手势里读一次本机剪贴板
   // 文件传输（被控端 --files 开启后可用）
   let filesAvailable = false, fileRoots = [], fRoot = 0, fPath = '', fBusy = false;
+  // 被控端剪贴板隐私开关（hello 下发）
+  let clipReadOn = true, clipWriteOn = true;
   // 多显示器
   let monitors = [], dispI = 0;
 
@@ -600,6 +602,8 @@
       clipAway = false; clipPendingRead = false; clipReadBlocked = false;
       audioOn = false; stopAudioPlayback(); updateAudioBtns();
       $('#dispSel').style.display = 'none';
+      clipReadOn = true; clipWriteOn = true;
+      $('#btnClip').style.display = '';
       setOverlay(false);
       curKind = '';
       applyStageCursor();
@@ -640,6 +644,9 @@
       setupMonitors(m.disp || 0, m.monitors || []);
       filesAvailable = !!m.files;
       $('#btnFiles').style.display = filesAvailable ? '' : 'none';
+      clipReadOn = m.clipboard !== false && m.clip_read !== false;
+      clipWriteOn = m.clipboard !== false && m.clip_write !== false;
+      $('#btnClip').style.display = m.clipboard === false ? 'none' : '';
       hideTipSoon();
       try {
         if (matchMedia('(pointer: coarse)').matches && !sessionStorage.getItem('rd_mobile_tip')) {
@@ -647,9 +654,9 @@
           setTimeout(() => toast('单指=移动/轻点，长按=右键（长按后拖动=按住左键）；双指拖动=滚轮、捏合=缩放；右侧「滚轮」条上下拖动也能滚；点「打字」唤起手机键盘'), 500);
         }
       } catch (e) {}
-      // 剪贴板联动：先取本机基线，再拉取远端当前剪贴板（双向同步）
-      pullLocalClip(true, false);
-      send({ t: 'getclip' });
+      // 剪贴板联动：先取本机基线，再拉取远端当前剪贴板（双向同步；受被控端隐私开关限制）
+      if (clipWriteOn) pullLocalClip(true, false);
+      if (clipReadOn) send({ t: 'getclip' });
       try {
         if (!(navigator.clipboard && navigator.clipboard.readText) && !sessionStorage.getItem('rd_http_clip_tip')) {
           sessionStorage.setItem('rd_http_clip_tip', '1');
@@ -700,7 +707,11 @@
       }
       return;
     }
-    if (m.t === 'clip') { onClip(m.text, m.src); return; }
+    if (m.t === 'clip') {
+      if (m.err) { toast('剪贴板：' + m.err); return; }
+      onClip(m.text, m.src);
+      return;
+    }
     if (m.t === 'pong') {
       rtt = Date.now() - (m.ts || pingT);
       return;
@@ -1564,12 +1575,14 @@
     }
     clipReadBlocked = false;
     localClipLast = text; localClipSeen = true;
-    if (text && text !== lastClip) {
+    if (text && text !== lastClip && clipWriteOn) {
       pushLocalClip(text, true);
       toast('本机剪贴板已同步到被控机：' + text, text);
-    } else {
+    } else if (clipReadOn) {
       // 本机无新内容（或已同步过）：拉一次远端剪贴板并写入本机
       send({ t: 'getclip' });
+    } else {
+      toast('被控端已禁用剪贴板同步');
     }
   };
   let toastTimer = null;
@@ -1598,7 +1611,10 @@
   }
   // 本机剪贴板 → 被控机（强制发送，粘贴弹窗用）
   function sendLocalClip(text, quiet) {
-    if (!text || !connected) return false;
+    if (!text || !connected || !clipWriteOn) {
+      if (!clipWriteOn) toast('被控端已禁用剪贴板写入');
+      return false;
+    }
     clipEpoch++;
     lastClip = text; localClipLast = text; localClipSeen = true;
     clipAway = false; clipPendingRead = false;
@@ -1615,7 +1631,7 @@
   // 读取本机剪贴板，变化时自动推到被控机（类似 NoMachine 联动）
   // asChange=true：这是“从别处复制后回到页面”的读取，首次读取也视为变化（否则只建基线）
   async function pullLocalClip(force, asChange) {
-    if (!connected || !authed) return false;
+    if (!connected || !authed || !clipWriteOn) return false;
     if (!navigator.clipboard || !navigator.clipboard.readText) { clipReadBlocked = true; return false; }
     if (!force && !document.hasFocus()) return false;
     const ep = clipEpoch;
@@ -1663,7 +1679,7 @@
   }
   // 自动轮询（桌面/已授权浏览器：页面可见且有焦点时读本机剪贴板）
   setInterval(() => {
-    if (connected && authed && !clipReadBlocked) pullLocalClip(false, false);
+    if (connected && authed && clipWriteOn && !clipReadBlocked) pullLocalClip(false, false);
   }, 900);
   // 切到别的 App 复制再回来 → 标记待读，下次可见/手势时读一次（首次也会视为变化推送）
   window.addEventListener('blur', () => { clipAway = true; clipPendingRead = true; });

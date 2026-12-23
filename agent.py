@@ -2220,6 +2220,10 @@ class Agent:
         if bool(getattr(args, "files", False)):
             self.files_dirs = self._init_files_dirs()
         self.files_enabled: bool = bool(self.files_dirs)
+        # 剪贴板隐私开关：clipboard 为总开关；read=被控机→控制端，write=控制端→被控机
+        self.clipboard = bool(getattr(args, "clipboard", True))
+        self.clipboard_read = self.clipboard and bool(getattr(args, "clipboard_read", True))
+        self.clipboard_write = self.clipboard and bool(getattr(args, "clipboard_write", True))
         self.clients: Dict[int, Client] = {}
         self.next_cid = 1
         self.w = self.h = 0
@@ -2848,6 +2852,8 @@ class Agent:
             "name": self.name, "id": self.args.id or self.name, "w": self.w, "h": self.h,
             "lan": self.lan_ips(), "port": self.port, "token": self.token,
             "confirm": self.confirm, "ver": VERSION,
+            "clipboard": self.clipboard, "clip_read": self.clipboard_read,
+            "clip_write": self.clipboard_write,
         }
 
     # ---- 设备列表 ----
@@ -2975,6 +2981,9 @@ class Agent:
                 "cursor": "arrow",
                 "audio": (not IS_WIN) and bool(shutil.which("parec")),
                 "files": self.files_enabled,
+                "clipboard": self.clipboard,
+                "clip_read": self.clipboard_read,
+                "clip_write": self.clipboard_write,
                 "disp": self.monitor_i,
                 "monitors": self.monitors,
             })
@@ -3095,6 +3104,10 @@ class Agent:
         elif t == "text":
             inp.type_text(str(msg.get("text", "")))
         elif t == "setclip":
+            if not self.clipboard_write:
+                cl.offer_text({"t": "clip", "text": "", "src": "remote",
+                               "err": "被控端已禁用剪贴板" if not self.clipboard else "被控端已禁用剪贴板写入"})
+                return
             txt = str(msg.get("text", ""))
             self.clip_from_client = hashlib.sha1(txt.encode()).hexdigest()
             inp.set_clip(txt)
@@ -3102,6 +3115,10 @@ class Agent:
             # 同步给其他控制端；不回发给发送者（避免本机剪贴板回环/重复提示）
             self.broadcast_json({"t": "clip", "text": txt, "src": "remote"}, exclude=cl.cid)
         elif t == "getclip":
+            if not self.clipboard_read:
+                cl.offer_text({"t": "clip", "text": "", "src": "remote",
+                               "err": "被控端已禁用剪贴板" if not self.clipboard else "被控端已禁用剪贴板读取"})
+                return
             cl.offer_text({"t": "clip", "text": inp.get_clip(), "src": "remote"})
         elif t == "audio":
             on = bool(msg.get("on"))
@@ -3330,7 +3347,7 @@ class Agent:
         while True:
             try:
                 await asyncio.sleep(0.6)
-                if not self.clients:
+                if not self.clients or not self.clipboard_read:
                     continue
                 txt = await asyncio.to_thread(self.inp.get_clip)
                 if txt and txt != self.last_clip:
@@ -3383,36 +3400,151 @@ button{margin-top:12px;width:100%;padding:10px;border:0;border-radius:8px;backgr
 <button type="submit">进入</button></form>"""
 
 
-def parse_args():
+def parse_args(argv=None):
     p = argparse.ArgumentParser(description="browser-rd · 被控端 agent")
-    p.add_argument("--port", type=int, default=DEFAULT_PORT)
-    p.add_argument("--bind", default=DEFAULT_BIND_BASE,
+    p.add_argument("--config", default=None,
+                   help="配置文件路径（默认 ~/.config/rd-agent/config.json；优先级 CLI > 环境变量 > config.json）")
+    p.add_argument("--port", type=int, default=None)
+    p.add_argument("--bind", default=None,
                    help="监听地址，默认 127.0.0.1（只经 Tailscale/frp）；0.0.0.0 或 --lan 开放局域网")
-    p.add_argument("--lan", action="store_true",
-                   help="局域网选项：监听 0.0.0.0，同网段设备可直接访问 http://<局域网IP>:8797")
-    p.add_argument("--display", default="")
+    p.add_argument("--lan", action=argparse.BooleanOptionalAction, default=None,
+                   help="局域网选项：监听 0.0.0.0，同网段设备可直接访问 http://<局域网IP>:8797（--no-lan 关闭）")
+    p.add_argument("--display", default=None)
     p.add_argument("--token", default="")
-    p.add_argument("--token-file", default=str(DEFAULT_TOKEN_FILE))
-    p.add_argument("--name", default=os.environ.get("RD_NAME") or socket.gethostname())
-    p.add_argument("--id", default=os.environ.get("RD_ID") or "")
-    p.add_argument("--devices", default=str(DEFAULT_DEVICES_FILE))
-    p.add_argument("--confirm", dest="confirm", action="store_true", default=True,
-                   help="连接需在屏上显示的一次性 6 位确认码（默认开）")
-    p.add_argument("--no-confirm", dest="confirm", action="store_false",
-                   help="关闭确认码（仅 token 鉴权，不推荐；仅限可信内网）")
-    p.add_argument("--files", action="store_true", default=False,
-                   help="开启文件传输（默认关闭；仅允许 --files-dir 指定的白名单目录）")
+    p.add_argument("--token-file", default=None)
+    p.add_argument("--name", default=None)
+    p.add_argument("--id", default=None)
+    p.add_argument("--devices", default=None)
+    p.add_argument("--confirm", action=argparse.BooleanOptionalAction, default=None,
+                   help="连接需在屏上显示的一次性 6 位确认码（默认开；--no-confirm 关闭，不推荐）")
+    p.add_argument("--files", action=argparse.BooleanOptionalAction, default=None,
+                   help="开启文件传输（默认关闭；仅允许 --files-dir 指定的白名单目录；--no-files 关闭）")
     p.add_argument("--files-dir", action="append", default=None, metavar="DIR",
                    help="文件传输允许目录，可重复指定（默认 ~/rd-files；也可用 RD_FILES_DIRS 冒号分隔）")
     p.add_argument("--files-max-mb", type=float, default=None,
                    help="单文件上传大小上限 MB（默认 256；也可用 RD_FILES_MAX_MB）")
+    p.add_argument("--clipboard", action=argparse.BooleanOptionalAction, default=None,
+                   help="剪贴板联动总开关（默认开；--no-clipboard 完全禁用剪贴板联动）")
+    p.add_argument("--clipboard-read", action=argparse.BooleanOptionalAction, default=None,
+                   help="是否允许读取被控机剪贴板并同步到控制端（默认开；--no-clipboard-read 禁用）")
+    p.add_argument("--clipboard-write", action=argparse.BooleanOptionalAction, default=None,
+                   help="是否允许控制端改写被控机剪贴板（默认开；--no-clipboard-write 禁用）")
     p.add_argument("--print-url", action="store_true",
                    help="只打印含 token 的访问链接并退出（不写日志/journal）")
-    return p.parse_args()
+    return p.parse_args(argv)
+
+
+def _parse_bool(v) -> Optional[bool]:
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)):
+        return bool(v)
+    if isinstance(v, str):
+        s = v.strip().lower()
+        if s in ("1", "true", "yes", "on"):
+            return True
+        if s in ("0", "false", "no", "off"):
+            return False
+    return None
+
+
+def default_config_path() -> Path:
+    return Path(os.environ.get("RD_CONFIG") or
+                (Path.home() / ".config" / "rd-agent" / "config.json")).expanduser()
+
+
+def _load_config_file(path: Path) -> dict:
+    try:
+        if not path.exists():
+            return {}
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return data
+        log("config.json 顶层必须是 JSON 对象，已忽略：", path)
+    except Exception as e:
+        log("读 config.json 失败，已忽略：", path, repr(e))
+    return {}
+
+
+def resolve_config(args) -> argparse.Namespace:
+    """合并配置：CLI > 环境变量 > config.json > 内置默认值。"""
+    cfg_path = Path(getattr(args, "config", None) or default_config_path()).expanduser()
+    cfg = _load_config_file(cfg_path)
+
+    def pick(attr: str, env: Optional[str], key: str, default, kind: str = "str"):
+        v = getattr(args, attr, None)
+        if v is not None:
+            return v
+        if env:
+            raw = os.environ.get(env)
+            if raw is not None:
+                if kind == "bool":
+                    b = _parse_bool(raw)
+                    if b is not None:
+                        return b
+                elif kind == "int":
+                    try:
+                        return int(raw)
+                    except Exception:
+                        pass
+                elif kind == "float":
+                    try:
+                        return float(raw)
+                    except Exception:
+                        pass
+                elif kind == "list":
+                    parts = [p for p in raw.split(os.pathsep) if p.strip()]
+                    if parts:
+                        return parts
+                elif raw != "" or kind == "allow_empty":
+                    return raw
+        if key in cfg and cfg[key] is not None:
+            raw = cfg[key]
+            if kind == "bool":
+                b = _parse_bool(raw)
+                if b is not None:
+                    return b
+            elif kind in ("int", "float"):
+                try:
+                    return int(raw) if kind == "int" else float(raw)
+                except Exception:
+                    pass
+            elif kind == "list":
+                if isinstance(raw, (list, tuple)):
+                    items = [str(x) for x in raw if str(x).strip()]
+                    if items:
+                        return items
+                elif isinstance(raw, str):
+                    items = [p for p in raw.split(os.pathsep) if p.strip()]
+                    if items:
+                        return items
+            else:
+                return str(raw)
+        return default
+
+    args.port = pick("port", "RD_PORT", "port", DEFAULT_PORT, "int")
+    args.bind = pick("bind", "RD_BIND", "bind", DEFAULT_BIND_BASE)
+    args.lan = pick("lan", "RD_LAN", "lan", False, "bool")
+    args.display = pick("display", None, "display", "")
+    args.token_file = pick("token_file", "RD_TOKEN_FILE", "token_file",
+                           str(DEFAULT_TOKEN_FILE))
+    args.name = pick("name", "RD_NAME", "name", None)
+    args.id = pick("id", "RD_ID", "id", "")
+    args.devices = pick("devices", "RD_DEVICES", "devices", str(DEFAULT_DEVICES_FILE))
+    args.confirm = pick("confirm", "RD_CONFIRM", "confirm", True, "bool")
+    args.files = pick("files", "RD_FILES", "files", False, "bool")
+    args.files_dir = pick("files_dir", "RD_FILES_DIRS", "files_dirs", None, "list")
+    args.files_max_mb = pick("files_max_mb", "RD_FILES_MAX_MB", "files_max_mb", None, "float")
+    args.clipboard = pick("clipboard", "RD_CLIPBOARD", "clipboard", True, "bool")
+    args.clipboard_read = pick("clipboard_read", "RD_CLIPBOARD_READ", "clipboard_read", True, "bool")
+    args.clipboard_write = pick("clipboard_write", "RD_CLIPBOARD_WRITE", "clipboard_write", True, "bool")
+    args.config = str(cfg_path)
+    args._config_loaded = bool(cfg)
+    return args
 
 
 def main():
-    args = parse_args()
+    args = resolve_config(parse_args())
     if args.print_url:
         tok = os.environ.get("RD_TOKEN") or args.token
         if not tok:
@@ -3428,14 +3560,6 @@ def main():
         print(f"http://127.0.0.1:{args.port}/?token={uq}")
         print(f"http://127.0.0.1:{args.port}/devices?token={uq}")
         return
-    if os.environ.get("RD_CONFIRM") in ("1", "true", "yes"):
-        args.confirm = True
-    elif os.environ.get("RD_CONFIRM") in ("0", "false", "no"):
-        args.confirm = False
-    if os.environ.get("RD_LAN") in ("1", "true", "yes"):
-        args.lan = True
-    if os.environ.get("RD_FILES") in ("1", "true", "yes"):
-        args.files = True
     try:
         import signal
 

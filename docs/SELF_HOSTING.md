@@ -114,7 +114,17 @@ Copy `config/devices.example.json` to `config/devices.json` and edit it:
 
 Each endpoint value may be a bare host/IP (the agent port is appended, e.g. `192.0.2.10` -> `http://192.0.2.10:8797`) or a full `http(s)://` URL (for HTTPS endpoints, include the scheme so port 443 is used). The `/devices` page probes each endpoint's `/api/ping` and shows online/offline with one-click open. `config/devices.json` is git-ignored; do not commit real hostnames/IPs.
 
-## 6. Environment variables
+## 6. Configuration file and precedence
+
+Settings come from (highest priority first): **CLI flags > environment variables > JSON config file > built-in defaults**. The config file is `--config PATH`, `$RD_CONFIG`, or `~/.config/rd-agent/config.json` by default; an unreadable or invalid file is ignored with a log warning. See [docs/CONFIG.md](CONFIG.md) for the full key/flag/env table and an example (`config/config.example.json`).
+
+```bash
+mkdir -p ~/.config/rd-agent
+cp config/config.example.json ~/.config/rd-agent/config.json
+# edit to taste; CLI/env still override it
+```
+
+## 7. Environment variables
 
 | Variable | Default | Purpose |
 |---|---|---|
@@ -132,3 +142,10 @@ Each endpoint value may be a bare host/IP (the agent port is appended, e.g. `192
 | `RD_AUDIO_RATE` / `RD_AUDIO_CHANNELS` | `24000` / `1` | Audio capture format |
 | `RD_BPS` | auto | Force per-client downstream byte budget |
 | `RD_MOTION_SCALE` | `1.0` | Optional motion downscale (e.g. `0.65` for very narrow links) |
+| `RD_CONFIG` | `~/.config/rd-agent/config.json` | Config file path |
+| `RD_FILES` | `0` | `1` enables file transfer (`--files`) |
+| `RD_FILES_DIRS` | `~/rd-files` | Path-separator separated allow-listed file roots |
+| `RD_FILES_MAX_MB` | `256` | Per-upload size limit (MiB) |
+| `RD_CLIPBOARD` | `1` | `0` disables all clipboard linkage (`--no-clipboard`) |
+| `RD_CLIPBOARD_READ` | `1` | `0` forbids reading the host clipboard (`--no-clipboard-read`) |
+| `RD_CLIPBOARD_WRITE` | `1` | `0` forbids controllers writing the host clipboard (`--no-clipboard-write`) |

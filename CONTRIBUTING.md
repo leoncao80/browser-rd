@@ -15,11 +15,12 @@ python3 -m py_compile agent.py
 python3 tests/test_security.py
 python3 tests/test_files.py
 python3 tests/test_display.py
+python3 tests/test_config.py
 # live smoke test against a running agent (token from ~/.config/rd-agent/token or RD_TOKEN):
 python3 tests/ws_test.py http://127.0.0.1:8797
 ```
 
-`tests/test_security.py`, `tests/test_files.py`, and `tests/test_display.py` do not need a display or X11; they use a dummy input backend.
+`tests/test_security.py`, `tests/test_files.py`, `tests/test_display.py`, and `tests/test_config.py` do not need a display or X11; they use a dummy input backend.
 
 ## Code style and scope
 

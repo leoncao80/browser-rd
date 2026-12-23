@@ -1,0 +1,17 @@
+{
+  "port": 8797,
+  "bind": "127.0.0.1",
+  "lan": false,
+  "display": ":0",
+  "name": "my-pc",
+  "id": "my-pc",
+  "token_file": "~/.config/rd-agent/token",
+  "devices": "config/devices.json",
+  "confirm": true,
+  "files": false,
+  "files_dirs": ["~/rd-files"],
+  "files_max_mb": 256,
+  "clipboard": true,
+  "clipboard_read": true,
+  "clipboard_write": true
+}

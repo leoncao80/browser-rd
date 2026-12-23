@@ -6,6 +6,11 @@ All notable changes to browser-rd are documented here. The project follows seman
 
 ### Added
 
+- Privacy controls and configuration precedence (v0.2 roadmap item 3):
+  - Clipboard switches: `--no-clipboard` (master), `--no-clipboard-read` (host → controller), `--no-clipboard-write` (controller → host); env `RD_CLIPBOARD`, `RD_CLIPBOARD_READ`, `RD_CLIPBOARD_WRITE`; config keys `clipboard`, `clipboard_read`, `clipboard_write`. Rejected clipboard requests return `{"t":"clip","text":"","err":"..."}`; `hello` advertises `clipboard`, `clip_read`, `clip_write` and the browser UI/handlers respect them.
+  - JSON config file (`--config`, `RD_CONFIG`, default `~/.config/rd-agent/config.json`) with precedence **CLI > environment variables > config.json > defaults**; malformed files are ignored with a log warning. Example at `config/config.example.json`, docs at `docs/CONFIG.md`.
+  - Boolean flags now accept `--no-*` counterparts (`--no-files`, `--no-lan`, `--no-clipboard-*`) so CLI/env can override a config file.
+  - Tests: `tests/test_config.py` covers precedence, invalid config handling, env/CLI overrides, and all clipboard privacy combinations.
 - Multi-display support (v0.2 roadmap item 2):
   - Agent enumerates monitors on Linux X11 (RandR 1.5 `GetMonitors`, RandR 1.2 CRTC fallback, `xrandr --listmonitors` CLI) and Windows (`EnumDisplayMonitors`), reporting `disp` + `monitors` in `hello`.
   - Capture classes (`XShmCapture`, `FfmpegCapture`, `WinCapture`) capture only the selected monitor region; the stream worker rebuilds capture on display switch.
