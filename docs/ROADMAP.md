@@ -27,6 +27,7 @@ Priorities agreed for the releases below. All planned items are implemented; see
 
 - ~~One-flag self-signed TLS (`--tls-selfsigned`): auto-generate/reuse `~/.config/rd-agent/tls/{cert,key}.pem` with SANs for localhost/hostname/LAN IPv4+IPv6; `Secure` cookies and `https://` in `--print-url`.~~
 - ~~Cross-platform CI hardening: Windows-safe unit tests (patched WinInput, OS-aware backend assertions, IS_WIN-independent Wayland tests).~~
+- ~~Windows system audio (WASAPI loopback via ctypes, no extra dependency), with probe/error reporting and resampling to the protocol PCM format (`tests/test_audio.py`).~~
 - ~~Automated repository consistency checks (`tests/test_repo.py`): markdown links, version unification (agent/pyproject/CHANGELOG/PROTOCOL/SECURITY), CI/CONTRIBUTING/README test listings, config example vs docs, shell syntax, deploy templates; roadmap items all completed.~~
 
 Not planned: built-in public relay/account cloud, telemetry, auto-update service.

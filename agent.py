@@ -8,6 +8,7 @@
 - 抓屏：Linux X11 用 ffmpeg x11grab（失败/缺 ffmpeg 回退 xwd）；Windows 用 PIL.ImageGrab
 - 编码：64×64 差分块 + 行合并，JPEG 质量/帧率自适应（静止几乎 0 流量、CPU 自动降帧）
 - 输入：Linux X11 用 XTEST（python-xlib，缺则回退 xdotool）；Windows 用 ctypes SendInput
+- 声音：Linux `parec` 抓 PulseAudio/PipeWire monitor；Windows 用 ctypes 调 WASAPI loopback（无第三方依赖）
 - 传输：手写 WebSocket（stdlib asyncio，无第三方依赖），二进制块帧 + JSON 控制消息
 - 鉴权：token（?token= / cookie / Authorization）+ 可选一次性 6 位确认码（屏幕右上角提示）
 - 页面：/ 控制端单页；/devices 设备列表（每台含 局域网 / Tailscale / 公网 三个入口）；/api/ping 探活
@@ -17,6 +18,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import ctypes
 import hashlib
 from collections import deque
 import io
@@ -2743,7 +2745,421 @@ class StreamWorker(threading.Thread):
 
 
 # --------------------------------------------------------------------------- #
-# 声音采集线程：parec 抓默认输出 monitor → 20ms PCM 包 → 事件循环广播
+# Windows 系统声音：WASAPI loopback（纯 ctypes 调 COM，无第三方依赖）
+# --------------------------------------------------------------------------- #
+_HRESULT = ctypes.c_int32
+_COINIT_MULTITHREADED = 0x0
+_RPC_E_CHANGED_MODE = -2147417850  # 0x80010106
+_CLSCTX_ALL = 23
+_E_RENDER = 0
+_E_CONSOLE = 0
+_AUDCLNT_SHAREMODE_SHARED = 0
+_AUDCLNT_STREAMFLAGS_LOOPBACK = 0x00020000
+_AUDCLNT_BUFFERFLAGS_SILENT = 0x2
+_REFERENCE_TIME_PER_MS = 10000
+_WIN_AUDIO_BUFFER_MS = 200
+_CLSID_MMDEVICE_ENUMERATOR = "{BCDE0395-E52F-467C-8E3D-C4579291692E}"
+_IID_IMMDEVICE_ENUMERATOR = "{A95664D2-9614-4F35-A746-DE8DB63617E6}"
+_IID_IAUDIO_CLIENT = "{1CB9AD4C-DBFA-4C32-B178-C2F568A703B2}"
+_IID_IAUDIO_CAPTURE_CLIENT = "{C8ADBD64-E71E-48A0-A4DE-185C395CD317}"
+_SUBTYPE_PCM = "{00000001-0000-0010-8000-00AA00389B71}"
+_SUBTYPE_IEEE_FLOAT = "{00000003-0000-0010-8000-00AA00389B71}"
+_WAVE_FORMAT_PCM = 1
+_WAVE_FORMAT_IEEE_FLOAT = 3
+_WAVE_FORMAT_EXTENSIBLE = 0xFFFE
+
+
+class GUID(ctypes.Structure):
+    _fields_ = [("Data1", ctypes.c_uint32), ("Data2", ctypes.c_uint16),
+                ("Data3", ctypes.c_uint16), ("Data4", ctypes.c_ubyte * 8)]
+
+
+def make_guid(text: str) -> GUID:
+    """把 "{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}" 解析成 GUID 结构。"""
+    h = text.strip().strip("{}").replace("-", "")
+    if len(h) != 32:
+        raise ValueError(f"invalid GUID: {text!r}")
+    d1 = int(h[0:8], 16)
+    d2 = int(h[8:12], 16)
+    d3 = int(h[12:16], 16)
+    return GUID(d1, d2, d3, (ctypes.c_ubyte * 8)(*bytes.fromhex(h[16:32])))
+
+
+def guid_tuple(g: GUID) -> tuple:
+    return (int(g.Data1), int(g.Data2), int(g.Data3), bytes(bytearray(g.Data4)))
+
+
+class WAVEFORMATEX(ctypes.Structure):
+    _pack_ = 1   # WASAPI 格式结构是紧凑排列（18 字节），不能按 4 字节对齐
+    _fields_ = [
+        ("wFormatTag", ctypes.c_uint16),
+        ("nChannels", ctypes.c_uint16),
+        ("nSamplesPerSec", ctypes.c_uint32),
+        ("nAvgBytesPerSec", ctypes.c_uint32),
+        ("nBlockAlign", ctypes.c_uint16),
+        ("wBitsPerSample", ctypes.c_uint16),
+        ("cbSize", ctypes.c_uint16),
+    ]
+
+
+class WAVEFORMATEXTENSIBLE(ctypes.Structure):
+    _pack_ = 1   # 18 + 2 + 4 + 16 = 40 字节
+    _fields_ = [
+        ("Format", WAVEFORMATEX),
+        ("wValidBitsPerSample", ctypes.c_uint16),
+        ("dwChannelMask", ctypes.c_uint32),
+        ("SubFormat", GUID),
+    ]
+
+
+def parse_wave_format(buf: bytes) -> Tuple[int, int, str]:
+    """解析 WAVEFORMATEX(EXTENSIBLE) 原始字节 → (采样率, 声道数, 样本格式 f32/s16/s32)。"""
+    base = WAVEFORMATEX.from_buffer_copy(buf[:ctypes.sizeof(WAVEFORMATEX)])
+    rate, ch = int(base.nSamplesPerSec), int(base.nChannels)
+    tag, bits = int(base.wFormatTag), int(base.wBitsPerSample)
+    is_float = tag == _WAVE_FORMAT_IEEE_FLOAT
+    is_pcm = tag == _WAVE_FORMAT_PCM
+    if tag == _WAVE_FORMAT_EXTENSIBLE and len(buf) >= ctypes.sizeof(WAVEFORMATEXTENSIBLE):
+        ext = WAVEFORMATEXTENSIBLE.from_buffer_copy(buf[:ctypes.sizeof(WAVEFORMATEXTENSIBLE)])
+        sub = guid_tuple(ext.SubFormat)
+        is_float = sub == guid_tuple(make_guid(_SUBTYPE_IEEE_FLOAT))
+        is_pcm = sub == guid_tuple(make_guid(_SUBTYPE_PCM))
+    if rate <= 0 or ch <= 0:
+        raise RuntimeError(f"无效的音频格式：rate={rate} ch={ch}")
+    if is_float and bits == 32:
+        sample = "f32"
+    elif is_pcm and bits == 16:
+        sample = "s16"
+    elif is_pcm and bits == 32:
+        sample = "s32"
+    else:
+        raise RuntimeError(f"不支持的音频格式：tag={tag} bits={bits}")
+    return rate, ch, sample
+
+
+class LinearResampler:
+    """流式线性插值重采样，输入/输出都是 (n, ch) float32。"""
+
+    def __init__(self, in_rate: int, out_rate: int, channels: int):
+        if in_rate <= 0 or out_rate <= 0 or channels <= 0:
+            raise ValueError("invalid resampler parameters")
+        self.passthrough = in_rate == out_rate
+        self.step = float(in_rate) / float(out_rate)
+        self.ch = int(channels)
+        self.pos = 0.0
+        self.prev = None
+
+    def process(self, x):
+        if len(x) == 0:
+            return x
+        if self.passthrough:
+            return x
+        if self.prev is None:
+            self.prev = x[0].copy()
+        buf = np.empty((len(x) + 2, self.ch), dtype=np.float32)
+        buf[0] = self.prev
+        buf[1:-1] = x
+        buf[-1] = x[-1]
+        n = len(x)
+        remaining = n - self.pos
+        if remaining <= 0:
+            self.pos -= n
+            self.prev = x[-1].copy()
+            return np.empty((0, self.ch), dtype=np.float32)
+        count = int(remaining / self.step) + 1
+        positions = self.pos + np.arange(count, dtype=np.float64) * self.step
+        positions = positions[positions < n]
+        if len(positions) == 0:
+            out = np.empty((0, self.ch), dtype=np.float32)
+        else:
+            # buf 索引 = 输入时间 + 1（buf[0] 是上一包最后一个样本）
+            idx = positions + 1.0
+            i = np.floor(idx).astype(np.int64)
+            frac = (idx - i).astype(np.float32).reshape(-1, 1)
+            out = buf[i] * (1.0 - frac) + buf[i + 1] * frac
+        self.pos = max(0.0, self.pos + len(positions) * self.step - n)
+        self.prev = x[-1].copy()
+        return out
+
+
+class WinAudioConverter:
+    """WASAPI mix 格式 PCM → 协议 s16le PCM（AUDIO_RATE / AUDIO_CHANNELS）。"""
+
+    def __init__(self, in_rate: int, in_channels: int, sample_fmt: str,
+                 out_rate: Optional[int] = None, out_channels: Optional[int] = None):
+        if np is None:
+            raise RuntimeError("音频转换需要 numpy")
+        self.in_rate = int(in_rate)
+        self.in_ch = int(in_channels)
+        self.fmt = sample_fmt
+        self.out_rate = int(AUDIO_RATE if out_rate is None else out_rate)
+        self.out_ch = int(AUDIO_CHANNELS if out_channels is None else out_channels)
+        if sample_fmt not in ("f32", "s16", "s32"):
+            raise RuntimeError(f"不支持的音频样本格式：{sample_fmt}")
+        self.resampler = LinearResampler(self.in_rate, self.out_rate, self.out_ch)
+        self.frame_bytes = {"f32": 4, "s16": 2, "s32": 4}[sample_fmt] * self.in_ch
+
+    def _decode(self, raw: bytes):
+        raw = raw[:len(raw) - (len(raw) % self.frame_bytes)]   # 裁掉不完整帧
+        if not raw:
+            return np.empty((0, self.in_ch), dtype=np.float32)
+        if self.fmt == "f32":
+            x = np.frombuffer(raw, dtype="<f4").astype(np.float32)
+        elif self.fmt == "s16":
+            x = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
+        else:
+            x = np.frombuffer(raw, dtype="<i4").astype(np.float32) / 2147483648.0
+        n = len(x) - (len(x) % self.in_ch)
+        if n <= 0:
+            return np.empty((0, self.in_ch), dtype=np.float32)
+        return x[:n].reshape(-1, self.in_ch)
+
+    def feed(self, raw: bytes) -> bytes:
+        x = self._decode(raw)
+        if len(x) == 0:
+            return b""
+        if self.out_ch == 1:
+            y = x if self.in_ch == 1 else x.mean(axis=1, keepdims=True)
+        elif self.in_ch == 1:
+            y = np.repeat(x, self.out_ch, axis=1)
+        elif self.in_ch == 2:
+            y = x
+        else:
+            y = x[:, :self.out_ch]
+        y = self.resampler.process(y)
+        if len(y) == 0:
+            return b""
+        pcm = np.clip(y * 32767.0, -32768.0, 32767.0).astype("<i2")
+        return pcm.tobytes()
+
+
+def _win_audio_err(e: Exception) -> str:
+    s = str(e) or repr(e)
+    if "0x80070490" in s:
+        return "找不到可用的音频输出设备（WASAPI loopback）"
+    if "0x80070005" in s:
+        return "无权限访问音频输出设备（WASAPI loopback）"
+    if "0x88890004" in s:
+        return "音频输出设备已切换或失效"
+    if "0x88890008" in s or "0x88890003" in s:
+        return "音频输出设备不支持共享模式回环采集"
+    return f"Windows 音频初始化失败：{s}"
+
+
+class WinLoopbackCapture:
+    """WASAPI loopback：采集默认输出设备（系统正在播放的声音）的原始 PCM 帧。
+
+    用法：open() → 循环 read() → close()。read() 返回 None（暂无数据）、
+    b""（静音包，跳过）或原始 mix 格式 PCM 字节；设备失效时抛 RuntimeError。
+    """
+
+    def __init__(self):
+        if not IS_WIN:
+            raise RuntimeError("仅 Windows 支持 WASAPI loopback")
+        self.ole32 = ctypes.WinDLL("ole32")
+        self.ole32.CoInitializeEx.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        self.ole32.CoInitializeEx.restype = _HRESULT
+        self.ole32.CoCreateInstance.argtypes = [
+            ctypes.POINTER(GUID), ctypes.c_void_p, ctypes.c_uint32,
+            ctypes.POINTER(GUID), ctypes.POINTER(ctypes.c_void_p)]
+        self.ole32.CoCreateInstance.restype = _HRESULT
+        self.ole32.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+        self.ole32.CoTaskMemFree.restype = None
+        self.ole32.CoUninitialize.argtypes = []
+        self.ole32.CoUninitialize.restype = None
+        self._com_inited = False
+        self.enum = 0
+        self.device = 0
+        self.client = 0
+        self.capture = 0
+        self.mix_ptr = 0
+        self.device_id = ""
+        self.mix_rate = 0
+        self.mix_channels = 0
+        self.mix_format = ""
+        self.block_align = 0
+
+    # --- COM 虚表调用 ---
+    def _call(self, ptr, index, restype, argtypes, *args):
+        vt = ctypes.cast(ctypes.c_void_p(ptr),
+                         ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+        proto = ctypes.WINFUNCTYPE(restype, ctypes.c_void_p, *argtypes)
+        return proto(vt[index])(ctypes.c_void_p(ptr), *args)
+
+    def _ok(self, hr: int, what: str) -> int:
+        if hr < 0:
+            raise RuntimeError(f"{what} 失败（HRESULT=0x{hr & 0xFFFFFFFF:08X}）")
+        return hr
+
+    def open(self, start: bool = True):
+        hr = self.ole32.CoInitializeEx(None, _COINIT_MULTITHREADED)
+        if hr < 0 and hr != _RPC_E_CHANGED_MODE:
+            self._ok(hr, "CoInitializeEx")
+        self._com_inited = hr >= 0
+        try:
+            # IMMDeviceEnumerator::GetDefaultAudioEndpoint(eRender, eConsole)
+            enum_p = ctypes.c_void_p()
+            clsid = make_guid(_CLSID_MMDEVICE_ENUMERATOR)
+            iid = make_guid(_IID_IMMDEVICE_ENUMERATOR)
+            self._ok(self.ole32.CoCreateInstance(ctypes.byref(clsid), None, _CLSCTX_ALL,
+                                                 ctypes.byref(iid), ctypes.byref(enum_p)),
+                     "CoCreateInstance(MMDeviceEnumerator)")
+            self.enum = enum_p.value or 0
+            dev_p = ctypes.c_void_p()
+            self._ok(self._call(self.enum, 4, _HRESULT,
+                                [ctypes.c_int, ctypes.c_int,
+                                 ctypes.POINTER(ctypes.c_void_p)],
+                                _E_RENDER, _E_CONSOLE, ctypes.byref(dev_p)),
+                     "GetDefaultAudioEndpoint")
+            self.device = dev_p.value or 0
+            try:
+                id_p = ctypes.c_void_p()
+                if self._call(self.device, 5, _HRESULT,
+                              [ctypes.POINTER(ctypes.c_void_p)], ctypes.byref(id_p)) >= 0 \
+                        and id_p.value:
+                    self.device_id = ctypes.wstring_at(id_p.value)
+                    self.ole32.CoTaskMemFree(ctypes.c_void_p(id_p.value))
+            except Exception:
+                pass
+            # IMMDevice::Activate(IAudioClient)
+            client_p = ctypes.c_void_p()
+            iid_client = make_guid(_IID_IAUDIO_CLIENT)
+            self._ok(self._call(self.device, 3, _HRESULT,
+                                [ctypes.POINTER(GUID), ctypes.c_uint32, ctypes.c_void_p,
+                                 ctypes.POINTER(ctypes.c_void_p)],
+                                ctypes.byref(iid_client), _CLSCTX_ALL, None,
+                                ctypes.byref(client_p)),
+                     "IMMDevice.Activate(IAudioClient)")
+            self.client = client_p.value or 0
+            # IAudioClient::GetMixFormat
+            mix_pp = ctypes.POINTER(WAVEFORMATEX)()
+            self._ok(self._call(self.client, 8, _HRESULT,
+                                [ctypes.POINTER(ctypes.POINTER(WAVEFORMATEX))],
+                                ctypes.byref(mix_pp)),
+                     "IAudioClient.GetMixFormat")
+            self.mix_ptr = ctypes.cast(mix_pp, ctypes.c_void_p).value
+            base = WAVEFORMATEX.from_address(self.mix_ptr)
+            raw = ctypes.string_at(self.mix_ptr, ctypes.sizeof(WAVEFORMATEX))
+            if int(base.wFormatTag) == _WAVE_FORMAT_EXTENSIBLE:
+                raw = ctypes.string_at(self.mix_ptr, ctypes.sizeof(WAVEFORMATEXTENSIBLE))
+            self.mix_rate, self.mix_channels, self.mix_format = parse_wave_format(raw)
+            self.block_align = int(base.nBlockAlign) or (
+                max(1, self.mix_channels * int(base.wBitsPerSample) // 8))
+            # IAudioClient::Initialize(SHARED, LOOPBACK, 200ms, 0, mix_format, NULL)
+            hns = _WIN_AUDIO_BUFFER_MS * _REFERENCE_TIME_PER_MS
+            self._ok(self._call(self.client, 3, _HRESULT,
+                                [ctypes.c_int, ctypes.c_uint32, ctypes.c_int64,
+                                 ctypes.c_int64, ctypes.c_void_p, ctypes.c_void_p],
+                                _AUDCLNT_SHAREMODE_SHARED, _AUDCLNT_STREAMFLAGS_LOOPBACK,
+                                hns, 0, self.mix_ptr, None),
+                     "IAudioClient.Initialize(loopback)")
+            # IAudioClient::GetService(IAudioCaptureClient)
+            cap_p = ctypes.c_void_p()
+            iid_cap = make_guid(_IID_IAUDIO_CAPTURE_CLIENT)
+            self._ok(self._call(self.client, 14, _HRESULT,
+                                [ctypes.POINTER(GUID), ctypes.POINTER(ctypes.c_void_p)],
+                                ctypes.byref(iid_cap), ctypes.byref(cap_p)),
+                     "IAudioClient.GetService(IAudioCaptureClient)")
+            self.capture = cap_p.value or 0
+            if start:
+                self._ok(self._call(self.client, 10, _HRESULT, []), "IAudioClient.Start")
+        except Exception:
+            self.close()
+            raise
+
+    def read(self) -> Optional[bytes]:
+        """读一个包：None=暂无数据；b''=静音包；其它=原始 mix 格式 PCM 字节。"""
+        if not self.capture:
+            raise RuntimeError("音频流未打开")
+        pending = ctypes.c_uint32(0)
+        self._ok(self._call(self.capture, 5, _HRESULT,
+                            [ctypes.POINTER(ctypes.c_uint32)], ctypes.byref(pending)),
+                 "IAudioCaptureClient.GetNextPacketSize")
+        if pending.value == 0:
+            time.sleep(0.004)
+            return None
+        data_p = ctypes.c_void_p()
+        num = ctypes.c_uint32(0)
+        flags = ctypes.c_uint32(0)
+        hr = self._call(self.capture, 3, _HRESULT,
+                        [ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_uint32),
+                         ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint64),
+                         ctypes.POINTER(ctypes.c_uint64)],
+                        ctypes.byref(data_p), ctypes.byref(num), ctypes.byref(flags),
+                        None, None)
+        if hr < 0:
+            raise RuntimeError(
+                f"IAudioCaptureClient.GetBuffer 失败（HRESULT=0x{hr & 0xFFFFFFFF:08X}）")
+        try:
+            nbytes = int(num.value) * int(self.block_align)
+            if nbytes <= 0:
+                return None
+            if (int(flags.value) & _AUDCLNT_BUFFERFLAGS_SILENT) or not data_p.value:
+                return b""
+            return ctypes.string_at(data_p.value, nbytes)
+        finally:
+            self._call(self.capture, 4, _HRESULT, [ctypes.c_uint32], int(num.value))
+
+    def close(self):
+        if self.client:
+            try:
+                self._call(self.client, 11, _HRESULT, [])  # Stop
+            except Exception:
+                pass
+        for attr in ("capture", "client", "device", "enum"):
+            ptr = getattr(self, attr, 0)
+            if ptr:
+                try:
+                    self._call(ptr, 2, ctypes.c_uint32, [])  # Release
+                except Exception:
+                    pass
+                setattr(self, attr, 0)
+        if self.mix_ptr:
+            try:
+                self.ole32.CoTaskMemFree(ctypes.c_void_p(self.mix_ptr))
+            except Exception:
+                pass
+            self.mix_ptr = 0
+        if self._com_inited:
+            try:
+                self.ole32.CoUninitialize()
+            except Exception:
+                pass
+            self._com_inited = False
+
+
+def win_audio_probe() -> Tuple[bool, str]:
+    """探测 Windows 默认输出设备能否用 WASAPI loopback 采集，返回 (ok, err)。"""
+    if not IS_WIN:
+        return False, "仅 Windows 支持 WASAPI loopback"
+    if np is None:
+        return False, "缺少 numpy"
+    cap = None
+    try:
+        cap = WinLoopbackCapture()
+        cap.open(start=False)
+        if cap.mix_rate <= 0 or cap.mix_channels <= 0:
+            return False, "未获取到音频输出设备"
+        return True, ""
+    except Exception as e:
+        return False, _win_audio_err(e)
+    finally:
+        if cap is not None:
+            try:
+                cap.close()
+            except Exception:
+                pass
+
+
+def audio_supported() -> bool:
+    """被控端是否具备声音采集能力（Windows: WASAPI loopback；Linux: parec）。"""
+    if IS_WIN:
+        return True
+    return bool(shutil.which("parec"))
+
+
+# --------------------------------------------------------------------------- #
+# 声音采集线程：Linux parec 抓 monitor / Windows WASAPI loopback → 20ms PCM 包 → 事件循环广播
 # --------------------------------------------------------------------------- #
 class AudioWorker(threading.Thread):
     def __init__(self, agent):
@@ -2763,6 +3179,9 @@ class AudioWorker(threading.Thread):
         self.wake.set()
 
     def run(self):
+        if IS_WIN:
+            self._run_windows()
+            return
         parec = shutil.which("parec")
         chunk = max(320, AUDIO_RATE * AUDIO_CHANNELS * 2 * AUDIO_CHUNK_MS // 1000)
         last_err = 0.0
@@ -2830,6 +3249,57 @@ class AudioWorker(threading.Thread):
                     except Exception:
                         pass
                 log("音频采集停止")
+            if self.has_sub() and not self.stop_ev.is_set():
+                self.wake.wait(1.5)
+                self.wake.clear()
+
+    def _run_windows(self):
+        """Windows：WASAPI loopback 采集默认输出设备（系统声音）→ 重采样 → PCM 包。"""
+        chunk = max(320, AUDIO_RATE * AUDIO_CHANNELS * 2 * AUDIO_CHUNK_MS // 1000)
+        last_err = 0.0
+        while not self.stop_ev.is_set():
+            if not self.has_sub():
+                self.wake.wait(0.25)
+                self.wake.clear()
+                continue
+            cap = None
+            try:
+                cap = WinLoopbackCapture()
+                cap.open()
+                log(f"音频采集开始（WASAPI loopback）：{cap.device_id or '默认输出设备'} · "
+                    f"{cap.mix_rate}Hz {cap.mix_channels}ch {cap.mix_format} → "
+                    f"{AUDIO_RATE}Hz {AUDIO_CHANNELS}ch")
+                conv = WinAudioConverter(cap.mix_rate, cap.mix_channels, cap.mix_format)
+                buf = bytearray()
+                while not self.stop_ev.is_set() and self.has_sub():
+                    raw = cap.read()
+                    if not raw:
+                        continue   # None=暂无数据；b""=静音包
+                    pcm = conv.feed(raw)
+                    if not pcm:
+                        continue
+                    buf += pcm
+                    while len(buf) >= chunk:
+                        out = bytes(buf[:chunk])
+                        del buf[:chunk]
+                        self.a.call_soon(self.a.deliver_audio, out)
+                        self.sent += chunk
+            except Exception as e:
+                now = time.time()
+                if now - last_err > 10:
+                    log("音频（Windows WASAPI loopback）失败：", repr(e))
+                    last_err = now
+                try:
+                    self.a.call_soon(self.a.fail_audio, _win_audio_err(e))
+                except Exception:
+                    pass
+            finally:
+                if cap is not None:
+                    try:
+                        cap.close()
+                    except Exception:
+                        pass
+                    log("音频采集停止")
             if self.has_sub() and not self.stop_ev.is_set():
                 self.wake.wait(1.5)
                 self.wake.clear()
@@ -3792,7 +4262,7 @@ class Agent:
                 "client": cl.token_label,
                 "confirm": self.confirm,
                 "cursor": "arrow",
-                "audio": (not IS_WIN) and bool(shutil.which("parec")),
+                "audio": audio_supported(),
                 "files": self.files_enabled,
                 "clipboard": self.clipboard,
                 "clip_read": self.clipboard_read,
@@ -3945,7 +4415,9 @@ class Agent:
             ok, err = True, ""
             if on:
                 if IS_WIN:
-                    ok, err = False, "Windows 被控端暂不支持声音"
+                    ok, err = win_audio_probe()
+                    if ok:
+                        self._audio_src_ok = "wasapi-loopback"
                 elif not shutil.which("parec"):
                     ok, err = False, "被控端缺少 parec（请安装 pulseaudio-utils）"
                 else:
@@ -4065,6 +4537,13 @@ class Agent:
         frame = ws_frame(0x2, payload)
         for c in targets:
             c.offer_audio(frame)
+
+    def fail_audio(self, err: str):
+        """事件循环线程：音频采集失败时通知已订阅客户端并退订。"""
+        for c in list(self.clients.values()):
+            if c.audio and not c.closed:
+                c.audio = False
+                c.offer_text({"t": "audio", "on": 0, "err": err})
 
     def budget_start(self):
         """按客户端来路给初始带宽预算：127.0.0.1（经 frpc 的公网）保守，直连给大预算。"""

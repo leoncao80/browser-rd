@@ -16,7 +16,7 @@ cd browser-rd
 ./deploy/install.sh --help              # all flags (--backend, --ipv6, --device-token, ...)
 ```
 
-Dependencies: `python3 -m pip install -r requirements.txt` plus system tools `xclip`, `xdotool`, `ffmpeg` (and `python3-xlib` or pip `python-xlib`). Optional: `opencv-python-headless` for faster encoding, `pulseaudio-utils`/`pipewire-pulse` for audio capture (`parec`, `pactl`).
+Dependencies: `python3 -m pip install -r requirements.txt` plus system tools `xclip`, `xdotool`, `ffmpeg` (and `python3-xlib` or pip `python-xlib`). Optional: `opencv-python-headless` for faster encoding, `pulseaudio-utils`/`pipewire-pulse` for audio capture (`parec`, `pactl`). On Windows no extra dependency is needed for audio: system output is captured with WASAPI loopback via ctypes.
 
 The installer writes `~/.config/systemd/user/rd-agent.service` and starts it. View status/logs:
 

@@ -76,13 +76,13 @@ Automatic two-way clipboard sync uses `navigator.clipboard`, which browsers only
 - Fast adaptive streaming: changed 64x64 blocks, PNG for small text/UI regions, JPEG for motion, bandwidth budget + congestion control, idle low-fps mode
 - Low-latency input: XTEST (X11) / SendInput (Windows), pointer coalescing, scroll wheel with accumulation, cursor shape sync (arrow/hand/text/resize)
 - Mobile UX: touchpad and direct-touch modes, pinch zoom/pan, floating draggable scroll wheel strip, soft keyboard with IME composition, on-screen modifier keys
-- Audio (Linux): PulseAudio/PipeWire monitor capture streamed as WebSocket binary type 3 (PCM s16le)
+- Audio: Linux PulseAudio/PipeWire monitor (`parec`) or Windows WASAPI loopback (pure ctypes, no extra dependency), streamed as WebSocket binary type 3 (PCM s16le)
 - Clipboard linkage: remote changes pushed to controllers; controlled host polling pushes changes back; clipboard fallbacks for HTTP contexts
 - Optional file transfer (opt-in `--files`): allow-listed directories, browser upload/download with progress, size limits, filename sanitization, atomic writes, HTTP Range downloads
 - Multi-display: enumerates monitors on Linux X11 (RandR) and Windows, toolbar display selector, per-monitor capture and input/cursor coordinate mapping
 - Wayland (auto-detected): portal ScreenCast + PipeWire capture, dotool/ydotool/wtype/wl-clipboard input/clipboard with XWayland fallback
 - Access & operations: per-device tokens (`--device-token LABEL=TOKEN`), opt-in rotating JSONL audit log (`--audit`, `--audit-max-mb`, `--audit-keep`), IPv6 (`--ipv6`), native TLS (`--tls-cert`/`--tls-key`, one-flag `--tls-selfsigned`), Caddy/Docker/pip packaging, `--version`
-- Optional audio, TOTP-free 6-digit confirmation code shown as desktop notification
+- Optional audio (Linux `parec` / Windows WASAPI loopback), TOTP-free 6-digit confirmation code shown as desktop notification
 
 ## Limitations (v0.5)
 
@@ -114,6 +114,7 @@ python3 tests/test_config.py          # config precedence, clipboard privacy swi
 python3 tests/test_wayland.py         # Wayland backend/portal/pipeline/input helpers (no Wayland needed)
 python3 tests/test_access.py          # device tokens, audit log, IPv6/TLS config (no X11 needed)
 python3 tests/test_ops.py             # audit rotation, --version, rotation config (no X11 needed)
+python3 tests/test_audio.py           # Windows WASAPI format/resample/convert, audio subscribe + failure (no sound card needed)
 python3 tests/test_repo.py            # docs links, version/CI/config consistency, shell syntax
 python3 tests/ws_test.py http://127.0.0.1:8797   # live smoke test (needs a running agent + token)
 ```

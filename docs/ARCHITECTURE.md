@@ -15,21 +15,26 @@ browser-rd is a single-file Python agent (`agent.py`) plus a static browser clie
    - Small text/UI regions are encoded as lossless PNG; larger or motion regions as JPEG with adaptive quality. `opencv-python-headless` is used for fast JPEG/PNG when installed; Pillow otherwise.
    - A static scene drops to a low idle frame rate and periodically refines with lossless bands; motion raises frame rate briefly.
 
-3. **Bandwidth control**
+3. **Audio**
+   - Linux: `parec` records the default PulseAudio/PipeWire sink monitor (`RD_AUDIO_SOURCE` overrides the source), converted to 20 ms PCM chunks.
+   - Windows: pure-ctypes WASAPI loopback on the default render endpoint (`IMMDeviceEnumerator` → `IAudioClient` with `AUDCLNT_STREAMFLAGS_LOOPBACK` → `IAudioCaptureClient`), then linear resampling and downmix to the protocol format; silent packets are skipped and device changes/errors are reported back to subscribed clients (`audio` message with `on: 0, err`).
+   - Both paths feed `AudioWorker`, which broadcasts binary type-3 packets to subscribed clients through the event loop.
+
+4. **Bandwidth control**
    - Each client has a byte-per-second budget estimated by connection class (remote/proxied vs local/Tailscale). The sender monitors queue depth and kernel write buffer; backlog lowers quality/frame rate, and idle time recovers it gradually.
    - Audio packets are dropped before video when a client is congested and never trigger a video resync.
 
-4. **Transport**
+5. **Transport**
    - Custom asyncio WebSocket server (no third-party WS dependency). Binary messages carry frame bundles (`type=1/2`) or PCM audio (`type=3`); text messages carry JSON control events.
    - Per-client send queue; overflow requests a full-screen resync instead of accumulating stale frames.
 
-5. **Input**
+6. **Input**
    - Linux X11: python-xlib XTEST injection (`MotionNotify`, button 4/5 for scroll, key presses with modifier tracking), falling back to `xdotool`; cursor shape is read via `libXfixes` (`XFixesGetCursorImage`) and mapped to CSS cursor keywords.
    - Linux Wayland: `dotool` (stdin script: `mouseto`, `click`, `key`, `type`, `wheel`) preferred, `ydotool` secondary, `wtype` for Unicode text, `wl-copy`/`wl-paste` for clipboard; falls back to XWayland XTEST when no Wayland input tool exists.
    - Windows: ctypes `SendInput` for absolute/relative mouse (normalized to the virtual desktop), buttons, wheel, and Unicode keyboard input.
    - Clipboard: polls the host clipboard (0.6s) and broadcasts changes; accepts controller clipboard pushes and excludes the sender to avoid echo loops.
 
-6. **Cursor loop**
+7. **Cursor loop**
    - Polls pointer position and cursor serial/name independently from screen capture (≈33–80ms), sending `cur` messages immediately even when the screen is static.
 
 ## Controller (`static/index.html`, `static/devices.html`, `static/login.html`)

@@ -9,6 +9,7 @@
 - 多显示器：Linux X11（RandR）/ Windows 枚举显示器，工具栏切换，按显示器抓屏与输入/光标坐标映射
 - Wayland（自动识别）：portal ScreenCast + PipeWire 抓屏，dotool/ydotool/wtype/wl-clipboard 输入与剪贴板（可回退 XWayland）
 - 访问与运维：每设备独立 token（`--device-token LABEL=TOKEN`）、可选可轮转 JSONL 审计日志（`--audit`、`--audit-max-mb`、`--audit-keep`）、IPv6（`--ipv6`）、原生 TLS（`--tls-cert`/`--tls-key`，一键 `--tls-selfsigned`）、Caddy/Docker/pip 打包、`--version`
+- 声音：Linux 用 `parec` 抓 PulseAudio/PipeWire monitor；Windows 用 ctypes 调 WASAPI loopback（无需额外依赖）
 
 English: [README.md](README.md)
 
@@ -62,7 +63,7 @@ python3 agent.py --files --files-dir ~/Downloads --files-dir ~/Documents --files
 ## 限制（v0.5）
 
 - Wayland 通过 xdg-desktop-portal ScreenCast + PipeWire 支持（需 PyGObject、GStreamer pipewiresrc；输入需 dotool/ydotool；光标已内嵌在画面中，不支持独立的全局光标位置/形状同步；无输入工具时回退 XWayland 仅能控制 X11 应用）
-- Windows 以 Win10 实测为准；UAC 提权窗口/锁屏可能无法抓取
+- Windows 以 Win10 实测为准；UAC 提权窗口/锁屏可能无法抓取；声音为系统输出回环（WASAPI loopback），采集的是默认播放设备上正在播放的声音
 - 无内置公网中继/账号云/自动更新；公网暴露必须套 TLS（`--tls-selfsigned`、`--tls-cert`/`--tls-key` 或反向代理）
 
 ## 文档
@@ -81,6 +82,7 @@ python3 tests/test_config.py
 python3 tests/test_wayland.py
 python3 tests/test_access.py
 python3 tests/test_ops.py
+python3 tests/test_audio.py
 python3 tests/test_repo.py
 python3 tests/ws_test.py http://127.0.0.1:8797
 ```

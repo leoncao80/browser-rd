@@ -54,11 +54,11 @@ Cookie: rd_token=<session>            # or Authorization: Bearer <token>
 
 | Type | Fields | Meaning |
 |---|---|---|
-| `hello` | `name, w, h, fps, ver, input, client, confirm, cursor, audio, files, clipboard, clip_read, clip_write, disp, monitors` | Authenticated; `input` is `x11`, `win`, or `wayland`; `client` is the auth label (`master` or device label); `audio`/`files` indicate support; `clipboard`/`clip_read`/`clip_write` advertise clipboard privacy switches; `disp` is the active monitor index and `monitors` the enumerated list |
+| `hello` | `name, w, h, fps, ver, input, client, confirm, cursor, audio, files, clipboard, clip_read, clip_write, disp, monitors` | Authenticated; `input` is `x11`, `win`, or `wayland`; `client` is the auth label (`master` or device label); `audio`/`files` indicate support (`audio` is true when Linux `parec` is available or on Windows where WASAPI loopback is built in); `clipboard`/`clip_read`/`clip_write` advertise clipboard privacy switches; `disp` is the active monitor index and `monitors` the enumerated list |
 | `screen` | `w, h, i, monitors` | Active monitor or remote resolution changed; `i` is the new monitor index and `monitors` the full list |
 | `cur` | `x, y, vis, cs` | Cursor position and CSS cursor kind (`default`, `pointer`, `text`, `move`, `ew-resize`, ...) |
 | `clip` | `text, src, err?` | Clipboard text changed (`src` is `"remote"`); `err` is set (with empty `text`) when clipboard read/write is disabled on the agent |
-| `audio` | `on, rate, ch, err` | Audio stream state |
+| `audio` | `on, rate, ch, err` | Audio stream state; on Windows the agent probes the default render endpoint (WASAPI loopback) before answering `on: 1`, and if capture fails later it pushes `on: 0` with `err` and unsubscribes the client |
 | `pong` | `ts` | Reply to `ping` (echoes `ts`) |
 | `reset` | — | Hint to reset display buffers (full-frame binary follows) |
 
