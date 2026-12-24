@@ -9,6 +9,7 @@ browser-rd is a single-file Python agent (`agent.py`) plus a static browser clie
    - Windows: `PIL.ImageGrab` with monitor enumeration (`EnumDisplayMonitors`) and selectable monitors.
    - Wayland: xdg-desktop-portal ScreenCast (`CreateSession`/`SelectSources`/`Start`/`OpenPipeWireRemote` over GDBus via PyGObject) streamed through a GStreamer `pipewiresrc` → BGRx → `fdsink` pipeline; falls back to X11/XWayland if the portal is unavailable.
    - A grab worker runs ahead of the encoding loop so grab latency overlaps with encoding; input events wake the stream immediately for low click-to-pixel latency.
+   - Monitor layout and resolution changes are detected by re-enumerating displays every 0.5s (and immediately after a grab failure): the agent keeps the selected monitor by name (or falls back to the primary), updates `w/h`/`monitors`, broadcasts a `screen` message, requests a full-frame resync, and rebuilds the capture backend so resizing never leaves a black or stale-size stream.
 
 2. **Diff and encode**
    - Frames are compared against the previous frame in 64x64 blocks; changed blocks are merged into up to 32 rectangles (row-adjacent merge).

@@ -10,9 +10,13 @@ from __future__ import annotations
 import argparse
 import sys
 import tempfile
+import time
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
+
+import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -61,6 +65,7 @@ class FakeClient:
         self.messages = []
         self.closed = False
         self.audio = False
+        self.peer = "127.0.0.1"
 
     def offer_text(self, obj):
         self.messages.append(obj)
@@ -157,6 +162,172 @@ class DisplayTests(unittest.IsolatedAsyncioTestCase):
         agent.inp.calls.clear()
         agent.handle_msg(cl, {"t": "m", "x": 10, "y": 20})
         self.assertEqual(agent.inp.calls[-1], ("move", 10, 20))
+
+    async def test_refresh_monitors_resolution_change(self):
+        agent = self._make_agent(MONITORS)
+        cl = FakeClient(1)
+        agent.clients = {1: cl}
+        agent.pop_resync()   # 清空初始状态
+        new_mon = [{"i": 0, "name": "HDMI-1", "x": 0, "y": 0,
+                    "w": 1280, "h": 720, "primary": True}]
+        with mock.patch.object(agent_mod, "enumerate_monitors",
+                               lambda _d: [dict(m) for m in new_mon]):
+            self.assertTrue(agent.refresh_monitors())
+        self.assertEqual((agent.w, agent.h), (1280, 720))
+        self.assertEqual(len(agent.monitors), 1)
+        screen = [m for m in cl.messages if m.get("t") == "screen"]
+        self.assertTrue(screen)
+        self.assertEqual((screen[-1]["w"], screen[-1]["h"]), (1280, 720))
+        self.assertEqual(screen[-1]["i"], 0)
+        self.assertEqual(len(screen[-1]["monitors"]), 1)
+        self.assertEqual(agent.pop_resync(), {1})
+        # 无变化时不重复广播
+        n_before = len(cl.messages)
+        with mock.patch.object(agent_mod, "enumerate_monitors",
+                               lambda _d: [dict(m) for m in new_mon]):
+            self.assertFalse(agent.refresh_monitors())
+        self.assertEqual(len(cl.messages), n_before)
+
+    async def test_refresh_monitors_keeps_selected_by_name(self):
+        agent = self._make_agent(MONITORS)
+        cl = FakeClient(1)
+        agent.clients = {1: cl}
+        self.assertTrue(agent.set_monitor(1))   # DP-1 1280x720
+        # DP-1 换到索引 0 并改分辨率，HDMI-1 为主屏：应仍选 DP-1
+        new_mon = [
+            {"i": 0, "name": "DP-1", "x": 0, "y": 0,
+             "w": 1600, "h": 900, "primary": False},
+            {"i": 1, "name": "HDMI-1", "x": 1600, "y": 0,
+             "w": 1920, "h": 1080, "primary": True},
+        ]
+        with mock.patch.object(agent_mod, "enumerate_monitors",
+                               lambda _d: [dict(m) for m in new_mon]):
+            self.assertTrue(agent.refresh_monitors())
+        self.assertEqual(agent.monitor_i, 0)
+        self.assertEqual(agent.cur_monitor()["name"], "DP-1")
+        self.assertEqual((agent.w, agent.h), (1600, 900))
+        # 当前显示器拔掉：回退到主屏
+        only_hdmi = [{"i": 0, "name": "HDMI-1", "x": 0, "y": 0,
+                      "w": 1920, "h": 1080, "primary": True}]
+        with mock.patch.object(agent_mod, "enumerate_monitors",
+                               lambda _d: [dict(m) for m in only_hdmi]):
+            self.assertTrue(agent.refresh_monitors())
+        self.assertEqual(agent.monitor_i, 0)
+        self.assertEqual(agent.cur_monitor()["name"], "HDMI-1")
+        self.assertEqual((agent.w, agent.h), (1920, 1080))
+
+    async def test_cycle_geometry_helper_and_wayland_refresh(self):
+        agent = self._make_agent(MONITORS)
+        agent.backend = "wayland"
+        with mock.patch.object(agent_mod, "wayland_screen_size_opt",
+                               return_value=(1366, 768)):
+            mons = agent.enumerate_monitors_now()
+        self.assertEqual(mons, [{"i": 0, "name": "wayland", "x": 0, "y": 0,
+                                 "w": 1366, "h": 768, "primary": True}])
+        with mock.patch.object(agent_mod, "wayland_screen_size_opt", return_value=None):
+            self.assertIsNone(agent.enumerate_monitors_now())
+        with mock.patch.object(agent_mod, "wayland_screen_size_opt", return_value=None):
+            self.assertEqual(agent_mod.wayland_screen_size(), (1920, 1080))
+
+
+class FakeCapture(agent_mod.CaptureBase):
+    def __init__(self, monitor, registry, fail=False):
+        self.monitor = dict(monitor)
+        self.w, self.h = int(monitor["w"]), int(monitor["h"])
+        self.registry = registry
+        self.fail = fail
+        self.closed = False
+        registry.append(self)
+
+    def grab(self):
+        if self.fail:
+            raise EOFError("fake grab failed")
+        return np.zeros((self.h, self.w), dtype=np.uint32)
+
+    def close(self):
+        self.closed = True
+
+
+class MonitorRefreshWorkerTests(unittest.TestCase):
+    TOKEN = "test-token-display-1234567890"
+
+    def _make_agent(self, monitors, holder):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        token_file = Path(tmp.name) / "token"
+        token_file.write_text(self.TOKEN, encoding="utf-8")
+        args = argparse.Namespace(
+            port=0, bind="127.0.0.1", lan=False, display=":0",
+            token="", token_file=str(token_file), name="test-host", id="test-id",
+            devices=str(Path(tmp.name) / "devices.json"), confirm=False, print_url=False,
+            files=False, files_dir=None, files_max_mb=None,
+        )
+        patches = [
+            mock.patch.object(agent_mod, "X11Input", DummyInput),
+            mock.patch.object(agent_mod, "x11_geometry", lambda _d: (640, 480)),
+            mock.patch.object(agent_mod, "enumerate_monitors",
+                              lambda _d: [dict(m) for m in holder]),
+        ]
+        if hasattr(agent_mod, "WinInput"):
+            patches.append(mock.patch.object(agent_mod, "WinInput", DummyInput))
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        return agent_mod.Agent(args)
+
+    def _wait(self, cond, timeout=5.0):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if cond():
+                return True
+            time.sleep(0.02)
+        return False
+
+    def test_worker_rebuilds_capture_after_resolution_change(self):
+        holder = [{"i": 0, "name": "HDMI-1", "x": 0, "y": 0,
+                   "w": 320, "h": 240, "primary": True}]
+        agent = self._make_agent(holder, holder)
+        cl = FakeClient(1)
+        agent.clients = {1: cl}
+        made = []
+        with mock.patch.object(agent_mod, "make_capture",
+                               side_effect=lambda d, m=None, b=None: FakeCapture(m, made)):
+            agent.stream.start()
+            self.addCleanup(lambda: (agent.stream.stop_ev.set(), agent.stream.wake.set(),
+                                     agent.stream.join(timeout=3.0)))
+            self.assertTrue(self._wait(lambda: len(made) >= 1))
+            self.assertEqual((made[0].w, made[0].h), (320, 240))
+            # 模拟 NEC7 改分辨率：枚举结果变为 640x360
+            holder[:] = [{"i": 0, "name": "HDMI-1", "x": 0, "y": 0,
+                          "w": 640, "h": 360, "primary": True}]
+            self.assertTrue(self._wait(lambda: len(made) >= 2))
+            self.assertTrue(self._wait(lambda: (agent.w, agent.h) == (640, 360)))
+            self.assertEqual((made[1].w, made[1].h), (640, 360))
+            self.assertTrue(made[0].closed)
+            screens = [m for m in cl.messages if m.get("t") == "screen"]
+            self.assertTrue(screens)
+            self.assertEqual((screens[-1]["w"], screens[-1]["h"]), (640, 360))
+
+    def test_worker_eoferror_triggers_immediate_monitor_refresh(self):
+        holder = [{"i": 0, "name": "HDMI-1", "x": 0, "y": 0,
+                   "w": 1920, "h": 1080, "primary": True}]
+        agent = self._make_agent(holder, holder)
+        cl = FakeClient(1)
+        agent.clients = {1: cl}
+        made = []
+        # 首次抓屏一直失败（旧尺寸变小后的典型症状）；同时分辨率已变成 1280x800
+        holder[:] = [{"i": 0, "name": "HDMI-1", "x": 0, "y": 0,
+                      "w": 1280, "h": 800, "primary": True}]
+        with mock.patch.object(agent_mod, "MONITOR_CHECK_INTERVAL", 60.0), \
+                mock.patch.object(agent_mod, "make_capture",
+                                  side_effect=lambda d, m=None, b=None:
+                                  FakeCapture(m, made, fail=(m["w"] == 1920))):
+            agent.stream.start()
+            self.addCleanup(lambda: (agent.stream.stop_ev.set(), agent.stream.wake.set(),
+                                     agent.stream.join(timeout=3.0)))
+            # 即使轮询间隔 60s，EOFError 后也会立即重查并刷新到 1280x800
+            self.assertTrue(self._wait(lambda: (agent.w, agent.h) == (1280, 800)))
+            self.assertTrue(self._wait(lambda: any((c.w, c.h) == (1280, 800) for c in made)))
 
 
 if __name__ == "__main__":

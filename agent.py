@@ -76,6 +76,7 @@ BLOCK = 64
 ACTIVE_FPS = int(os.environ.get("RD_FPS", "45"))     # 画面持续运动目标帧率（直连 45fps）
 BOOST_FPS = 60               # 收到键鼠输入后短时冲刺帧率（抓屏立即触发，降低点击→出图延迟）
 BOOST_HOLD = 0.28            # 冲刺保持秒数
+MONITOR_CHECK_INTERVAL = 0.5  # 显示器/分辨率变化轮询间隔（秒）
 IDLE_FPS = int(os.environ.get("RD_IDLE_FPS", "6"))   # 静止/低活动帧率（首响 ≤170ms，切帧零开销）
 ACTIVE_HOLD = 1.6            # 检测到变化后保持 ACTIVE_FPS 的秒数
 MAX_RECTS = 32               # 单帧最多发送的合并矩形数
@@ -862,8 +863,8 @@ def detect_backend(forced: str = "") -> str:
     return "x11"
 
 
-def wayland_screen_size() -> Tuple[int, int]:
-    """Wayland 下尽力获取屏幕尺寸（wlr-randr；拿不到回退 1920x1080，抓到首帧后自动修正）。"""
+def wayland_screen_size_opt() -> Optional[Tuple[int, int]]:
+    """Wayland 下尝试获取屏幕尺寸（wlr-randr）；拿不到返回 None。"""
     try:
         wlr = shutil.which("wlr-randr")
         if wlr:
@@ -873,7 +874,12 @@ def wayland_screen_size() -> Tuple[int, int]:
                 return int(m.group(1)), int(m.group(2))
     except Exception:
         pass
-    return 1920, 1080
+    return None
+
+
+def wayland_screen_size() -> Tuple[int, int]:
+    """Wayland 下尽力获取屏幕尺寸（wlr-randr；拿不到回退 1920x1080，抓到首帧后自动修正）。"""
+    return wayland_screen_size_opt() or (1920, 1080)
 
 
 def parse_portal_streams(streams) -> Tuple[int, int, int]:
@@ -2301,6 +2307,8 @@ class StreamWorker(threading.Thread):
         self.seq = 0
         self.ema = 30000.0
         self.cap_monitor = None
+        self.cap_key = None
+        self.last_mon_check = 0.0
         self.budget = float(BPS_LOOPBACK_START)
         self.next_t = 0.0
         self.boost_until = 0.0
@@ -2405,8 +2413,21 @@ class StreamWorker(threading.Thread):
                     self.wake.wait(0.08)
                     self.wake.clear()
                     continue
-                # 切换显示器：释放旧抓屏重建（区域/坐标不同）
-                if self.capture is not None and self.cap_monitor != a.monitor_i:
+                # 分辨率/显示器布局变化检测（节流）：枚举在工作线程，状态/广播交事件循环
+                now_m = time.monotonic()
+                if now_m - self.last_mon_check >= MONITOR_CHECK_INTERVAL:
+                    self.last_mon_check = now_m
+                    try:
+                        mons = a.enumerate_monitors_now()
+                    except Exception:
+                        mons = None
+                    if mons and mons != a.monitors:
+                        a.refresh_monitors(mons)
+                # 切换显示器或分辨率变化：释放旧抓屏重建（区域/尺寸不同）
+                cur_mon = a.cur_monitor()
+                cur_key = (a.monitor_i, int(cur_mon["x"]), int(cur_mon["y"]),
+                           int(cur_mon["w"]), int(cur_mon["h"]))
+                if self.capture is not None and self.cap_key != cur_key:
                     try:
                         self.grabber.close()
                     except Exception:
@@ -2423,6 +2444,7 @@ class StreamWorker(threading.Thread):
                     mon = a.cur_monitor()
                     self.capture = make_capture(a.display, mon, getattr(a, "backend", None))
                     self.cap_monitor = a.monitor_i
+                    self.cap_key = cur_key
                     self.grabber = GrabThread(self.capture, self.stop_ev,
                                               use_shm=isinstance(self.capture, XShmCapture))
                     self.grabber.start()
@@ -2445,7 +2467,8 @@ class StreamWorker(threading.Thread):
                 self.grab_pending = False
                 t0 = time.monotonic()
                 h, w = frame.shape
-                if (w, h) != (a.w, a.h):
+                if (w, h) != (a.w, a.h) and self.cap_key == cur_key:
+                    # 仅在抓屏本身与当前显示器一致时以帧尺寸修正（避免旧抓屏帧覆盖刚刷新的分辨率）
                     a.call_soon(a.set_screen, w, h)
 
                 resync_ids = a.pop_resync()
@@ -2581,6 +2604,7 @@ class StreamWorker(threading.Thread):
                     self.capture = None
                 self.grab_pending = False
                 self.prev = None
+                self.last_mon_check = 0.0   # 立即重查显示器/分辨率，避免旧尺寸死循环
                 a.call_soon(a.mark_all_resync)
                 self.stop_ev.wait(0.25)
             except Exception as e:
@@ -3522,6 +3546,60 @@ class Agent:
             mons = [{"i": 0, "name": "screen", "x": 0, "y": 0,
                      "w": int(w), "h": int(h), "primary": True}]
         return mons
+
+    def enumerate_monitors_now(self) -> Optional[List[dict]]:
+        """枚举当前显示器（阻塞，可在工作线程调用）；Wayland 无 wlr-randr 时返回 None。"""
+        backend = getattr(self, "backend", "") or ""
+        if backend == "wayland":
+            wh = wayland_screen_size_opt()
+            if not wh:
+                return None
+            return [{"i": 0, "name": "wayland", "x": 0, "y": 0,
+                     "w": int(wh[0]), "h": int(wh[1]), "primary": True}]
+        try:
+            mons = enumerate_monitors(self.display)
+        except Exception:
+            return None
+        if not mons:
+            return None
+        return [dict(m) for m in mons]
+
+    def refresh_monitors(self, new: Optional[List[dict]] = None) -> bool:
+        """显示器布局/分辨率变化时刷新状态：更新 monitors/monitor_i/w/h，广播 screen 并整屏重传。
+
+        可在工作线程调用；广播/重传标记交事件循环（无事件循环时直接同步执行）。
+        """
+        if new is None:
+            new = self.enumerate_monitors_now()
+        if not new:
+            return False
+        new = [dict(m) for m in new]
+        if new == self.monitors:
+            return False
+        cur_name = self.cur_monitor().get("name")
+        idx = None
+        for m in new:
+            if m.get("name") == cur_name:
+                idx = int(m["i"])
+                break
+        if idx is None:
+            # 原显示器消失：优先主屏，否则保持原索引（越界回退 0）
+            idx = next((int(m["i"]) for m in new if m.get("primary")), None)
+            if idx is None:
+                idx = self.monitor_i if self.monitor_i < len(new) else 0
+        idx = max(0, min(int(idx), len(new) - 1))
+        old_w, old_h = self.w, self.h
+        self.monitors = new
+        self.monitor_i = idx
+        m = self.monitors[idx]
+        self.w, self.h = int(m["w"]), int(m["h"])
+        log(f"显示器/分辨率变化：{len(new)} 块，当前 #{idx} {m.get('name', '')} "
+            f"{m['w']}x{m['h']} @{m['x']},{m['y']}（原 {old_w}x{old_h}）")
+        if self.loop is not None:
+            self.call_soon(self._announce_screen)
+        else:
+            self._announce_screen()
+        return True
 
     def cur_monitor(self) -> dict:
         try:
@@ -4594,15 +4672,19 @@ class Agent:
             except Exception:
                 await asyncio.sleep(0.2)
 
-    def set_screen(self, w: int, h: int):
-        self.w, self.h = w, h
-        self.broadcast_json({"t": "screen", "w": w, "h": h,
+    def _announce_screen(self):
+        """广播当前屏幕尺寸/显示器列表、标记整屏重传并唤醒抓屏线程。"""
+        self.broadcast_json({"t": "screen", "w": self.w, "h": self.h,
                              "i": self.monitor_i, "monitors": self.monitors})
         self.mark_all_resync()
         try:
             self.stream.wake.set()
         except Exception:
             pass
+
+    def set_screen(self, w: int, h: int):
+        self.w, self.h = w, h
+        self._announce_screen()
         log(f"屏幕 {w}x{h}")
 
     async def cursor_loop(self):
