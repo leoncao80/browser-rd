@@ -141,7 +141,7 @@
   #wheel.drag { opacity: 1; box-shadow: 0 4px 16px rgba(0,0,0,.5); }
   #wheel.drag #wheelMove .mh { background: #2563eb; box-shadow: 0 -4px 0 #2563eb, 0 4px 0 #2563eb; }
   #wheel.snap { transition: left .16s ease, top .16s ease; }
-  #wheel .wheelRow { display: flex; gap: 3px; }
+  #wheel .wheelRow { display: flex; flex-direction: column; gap: 4px; }
   #wheel .wheelRow button { height: 30px; }
   body.typing #keys { display: none !important; }
   /* 全屏时左上角菜单按钮：临时呼出工具栏（隐藏工具栏仍为默认） */
@@ -1127,7 +1127,7 @@
       wheelEl.style.transform = ''; return;
     }
     const sw = stage.clientWidth, sh = stage.clientHeight;
-    const ww = wheelEl.offsetWidth || 76, wh = wheelEl.offsetHeight || 258;
+    const ww = wheelEl.offsetWidth || 42, wh = wheelEl.offsetHeight || 290;
     const margin = 6, maxTop = Math.max(margin, sh - wh - margin);
     const top = Math.round(margin + Math.max(0, Math.min(1, wPos.yr || 0)) * (maxTop - margin));
     const left = wPos.side === 'l' ? margin : Math.max(margin, sw - ww - margin);
@@ -1149,7 +1149,7 @@
   function wheelMoveTo(clientX, clientY) {
     if (!wMove) return;
     const sr = stage.getBoundingClientRect();
-    const ww = wheelEl.offsetWidth || 76, wh = wheelEl.offsetHeight || 258;
+    const ww = wheelEl.offsetWidth || 42, wh = wheelEl.offsetHeight || 290;
     const margin = 4;
     const left = Math.max(margin, Math.min(Math.max(margin, sr.width - ww - margin), clientX - sr.left - wMove.dx));
     const top = Math.max(margin, Math.min(Math.max(margin, sr.height - wh - margin), clientY - sr.top - wMove.dy));
@@ -1164,7 +1164,7 @@
     const mv = wMove; wMove = null;
     if (!mv.moved) return;
     const sw = stage.clientWidth, sh = stage.clientHeight;
-    const ww = wheelEl.offsetWidth || 76, wh = wheelEl.offsetHeight || 258;
+    const ww = wheelEl.offsetWidth || 42, wh = wheelEl.offsetHeight || 290;
     const margin = 6, maxTop = Math.max(margin, sh - wh - margin);
     const top = Math.max(margin, Math.min(maxTop, mv.top));
     const side = (mv.left + ww / 2) < sw / 2 ? 'l' : 'r';
