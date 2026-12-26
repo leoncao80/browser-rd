@@ -29,6 +29,7 @@
              border-radius: 7px; background: #1c2433; color: #a9b6cc; }
   .ep .tag.lan { background: #123247; color: #7dd3fc; }
   .ep .tag.ts { background: #251d3f; color: #c4b5fd; }
+  .ep .tag.ip { background: #3a2a12; color: #fdba74; }
   .ep .tag.pub { background: #10331f; color: #86efac; }
   .ep .url { flex: 1 1 auto; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px;
              overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #cbd5e1; }
@@ -51,7 +52,7 @@
 <div class="wrap">
   <button class="refresh" id="btnRefresh">刷新</button>
   <h1><span class="dot"></span>browser-rd</h1>
-  <div class="sub">选一台被控机，再选走哪条路：<b>局域网</b>（同网段最快）/ <b>Tailscale</b>（异地直连）/ <b>公网</b>（手机免装，走 VPS）</div>
+  <div class="sub">选一台被控机，再选走哪条路：<b>局域网</b>（同网段最快）/ <b>Tailscale</b>（异地直连）/ <b>IP</b>（IP 直连）/ <b>公网</b>（手机免装，走 VPS）</div>
   <div id="list"><div class="card">加载中…</div></div>
   <div id="msg"></div>
   <div class="selfbox">
@@ -65,13 +66,13 @@ const qs = new URLSearchParams(location.search);
 let token = qs.get('token') || '';
 let devices = [], lastData = null;
 
-const LABEL = { lan: '局域网', tailscale: 'Tailscale', public: '公网' };
+const LABEL = { lan: '局域网', tailscale: 'Tailscale', ip: 'IP', public: '公网' };
 
 function mkEp(ep, dev, allowOpen) {
   const div = document.createElement('div');
   div.className = 'ep' + (ep.online ? '' : ' dis');
   const tag = document.createElement('span');
-  tag.className = 'tag ' + ({ lan: 'lan', tailscale: 'ts', public: 'pub' }[ep.kind] || '');
+  tag.className = 'tag ' + ({ lan: 'lan', tailscale: 'ts', ip: 'ip', public: 'pub' }[ep.kind] || '');
   tag.textContent = LABEL[ep.kind] || ep.kind;
   const url = document.createElement('span');
   url.className = 'url';
@@ -85,7 +86,8 @@ function mkEp(ep, dev, allowOpen) {
     div.title = '打开';
     const open = () => {
       const u = new URL(ep.url);
-      if (token) u.searchParams.set('token', token);
+      const tok = (dev && dev.token) || token;
+      if (tok) u.searchParams.set('token', tok);
       location.href = u.toString();
     };
     div.onclick = open;
@@ -114,7 +116,7 @@ function render() {
     note.textContent = d.note || '';
     const eps = document.createElement('div');
     eps.className = 'eps';
-    const order = ['lan', 'tailscale', 'public'];
+    const order = ['lan', 'tailscale', 'ip', 'public'];
     let primaryUrl = null;
     for (const k of order) {
       const e = d.endpoints && d.endpoints[k];
@@ -129,7 +131,8 @@ function render() {
       head.title = '打开最快的可用入口（局域网优先）';
       head.onclick = () => {
         const u = new URL(primaryUrl);
-        if (token) u.searchParams.set('token', token);
+        const tok = d.token || token;
+        if (tok) u.searchParams.set('token', tok);
         location.href = u.toString();
       };
     }
@@ -156,7 +159,7 @@ function renderSelf() {
   const self = lastData.devices.find(isThisDevice) || lastData.devices[0];
   if (!self) return;
   const rows = [];
-  for (const k of ['lan', 'tailscale', 'public']) {
+  for (const k of ['lan', 'tailscale', 'ip', 'public']) {
     const e = self.endpoints && self.endpoints[k];
     if (!e || !e.url) continue;
     const u = new URL(e.url);

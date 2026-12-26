@@ -141,6 +141,8 @@
   #wheel.drag { opacity: 1; box-shadow: 0 4px 16px rgba(0,0,0,.5); }
   #wheel.drag #wheelMove .mh { background: #2563eb; box-shadow: 0 -4px 0 #2563eb, 0 4px 0 #2563eb; }
   #wheel.snap { transition: left .16s ease, top .16s ease; }
+  #wheel .wheelRow { display: flex; gap: 3px; }
+  #wheel .wheelRow button { height: 30px; }
   body.typing #keys { display: none !important; }
   /* 全屏时左上角菜单按钮：临时呼出工具栏（隐藏工具栏仍为默认） */
   #btnFsMenu { display: none; position: fixed; top: calc(6px + env(safe-area-inset-top)); left: calc(6px + env(safe-area-inset-left));
@@ -193,7 +195,7 @@
     <img id="cur" alt="" draggable="false">
     <div id="toast"><span class="txt"></span><button id="toastCopy">复制</button></div>
     <div id="tip">连接中…</div>
-    <div id="wheel" title="滚轮：按住中间上下拖动，或点 ▲/▼；顶部横纹可拖动位置">
+    <div id="wheel" title="滚轮：按住中间上下拖动，或点 ▲/▼；下部 ◀/▶ 发送方向键 ←/→；顶部横纹可拖动位置">
       <div id="wheelMove" title="拖动移动"><span class="mh"></span></div>
       <button id="wheelUp" title="向上滚" aria-label="向上滚">▲</button>
       <div id="wheelPad" aria-label="拖动滚动">
@@ -201,6 +203,10 @@
         <span class="lbl">滚轮</span>
       </div>
       <button id="wheelDown" title="向下滚" aria-label="向下滚">▼</button>
+      <div class="wheelRow">
+        <button id="wheelLeft" title="方向键 ←（向左）" aria-label="方向键 向左">◀</button>
+        <button id="wheelRight" title="方向键 →（向右）" aria-label="方向键 向右">▶</button>
+      </div>
     </div>
     <button id="zoomPill" title="缩放/复位画面">1.0×</button>
   </div>
@@ -1121,7 +1127,7 @@
       wheelEl.style.transform = ''; return;
     }
     const sw = stage.clientWidth, sh = stage.clientHeight;
-    const ww = wheelEl.offsetWidth || 42, wh = wheelEl.offsetHeight || 220;
+    const ww = wheelEl.offsetWidth || 76, wh = wheelEl.offsetHeight || 258;
     const margin = 6, maxTop = Math.max(margin, sh - wh - margin);
     const top = Math.round(margin + Math.max(0, Math.min(1, wPos.yr || 0)) * (maxTop - margin));
     const left = wPos.side === 'l' ? margin : Math.max(margin, sw - ww - margin);
@@ -1143,7 +1149,7 @@
   function wheelMoveTo(clientX, clientY) {
     if (!wMove) return;
     const sr = stage.getBoundingClientRect();
-    const ww = wheelEl.offsetWidth || 42, wh = wheelEl.offsetHeight || 220;
+    const ww = wheelEl.offsetWidth || 76, wh = wheelEl.offsetHeight || 258;
     const margin = 4;
     const left = Math.max(margin, Math.min(Math.max(margin, sr.width - ww - margin), clientX - sr.left - wMove.dx));
     const top = Math.max(margin, Math.min(Math.max(margin, sr.height - wh - margin), clientY - sr.top - wMove.dy));
@@ -1158,7 +1164,7 @@
     const mv = wMove; wMove = null;
     if (!mv.moved) return;
     const sw = stage.clientWidth, sh = stage.clientHeight;
-    const ww = wheelEl.offsetWidth || 42, wh = wheelEl.offsetHeight || 220;
+    const ww = wheelEl.offsetWidth || 76, wh = wheelEl.offsetHeight || 258;
     const margin = 6, maxTop = Math.max(margin, sh - wh - margin);
     const top = Math.max(margin, Math.min(maxTop, mv.top));
     const side = (mv.left + ww / 2) < sw / 2 ? 'l' : 'r';
@@ -1281,8 +1287,34 @@
     btn.addEventListener('mousedown', e => { e.preventDefault(); e.stopPropagation(); fire(); });
     btn.addEventListener('mouseup', e => { e.preventDefault(); e.stopPropagation(); });
   }
+  function bindWheelKey(btn, code) {
+    let holdT = null, repT = null, down = false;
+    const fire = () => { if (connected) send({ t: 'kdown', code }); };
+    const start = e => {
+      e.preventDefault(); e.stopPropagation();
+      if (down) return;
+      down = true;
+      fire();
+      if (navigator.vibrate) navigator.vibrate(6);
+      holdT = setTimeout(() => { repT = setInterval(fire, 110); }, 340);
+    };
+    const stop = e => {
+      if (e) { e.preventDefault(); e.stopPropagation(); }
+      down = false;
+      clearTimeout(holdT); clearInterval(repT);
+      holdT = repT = null;
+    };
+    btn.addEventListener('touchstart', start, { passive: false });
+    btn.addEventListener('touchend', stop, { passive: false });
+    btn.addEventListener('touchcancel', stop, { passive: false });
+    btn.addEventListener('mousedown', e => { if (e.button === 0) start(e); });
+    btn.addEventListener('mouseup', stop);
+    btn.addEventListener('mouseleave', stop);
+  }
   bindWheelStep($('#wheelUp'), 1);
   bindWheelStep($('#wheelDown'), -1);
+  bindWheelKey($('#wheelLeft'), 'ArrowLeft');
+  bindWheelKey($('#wheelRight'), 'ArrowRight');
 
   // 阻止 iOS Safari 页面级捏合缩放/双击缩放
   ['gesturestart', 'gesturechange', 'gestureend'].forEach(n =>

@@ -4234,13 +4234,17 @@ class Agent:
             })
         sem = asyncio.Semaphore(12)
 
-        async def probe(url: str) -> bool:
+        async def probe(url: str, insecure: bool = False) -> bool:
             async with sem:
                 try:
                     import urllib.request
 
                     def run():
-                        with urllib.request.urlopen(url + "/api/ping", timeout=1.2) as r:
+                        kw = {}
+                        if insecure and url.startswith("https://"):
+                            import ssl
+                            kw["context"] = ssl._create_unverified_context()
+                        with urllib.request.urlopen(url + "/api/ping", timeout=3.0, **kw) as r:
                             return json.loads(r.read().decode())
                     await asyncio.to_thread(run)
                     return True
@@ -4249,8 +4253,9 @@ class Agent:
 
         async def enrich(d: dict) -> dict:
             out = dict(d)
+            keys = ("lan", "tailscale", "ip", "public")
             eps = {}
-            for key in ("lan", "tailscale", "public"):
+            for key in keys:
                 raw = (d.get(key) or "").strip()
                 if not raw:
                     eps[key] = None
@@ -4260,10 +4265,10 @@ class Agent:
                 else:
                     base = f"http://{raw}:{port}"
                 eps[key] = base
-            res = await asyncio.gather(*[probe(b) if b else asyncio.sleep(0, False)
-                                         for b in eps.values()])
+            res = await asyncio.gather(*[probe(eps[k], insecure=(k == "ip")) if eps[k]
+                                         else asyncio.sleep(0, False) for k in keys])
             out["endpoints"] = {k: {"url": eps[k], "online": bool(ok)}
-                                for (k, _), ok in zip(eps.items(), res)}
+                                for k, ok in zip(keys, res)}
             return out
 
         enriched = await asyncio.gather(*[enrich(d) for d in devices])
